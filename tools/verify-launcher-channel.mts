@@ -1,6 +1,6 @@
 // verify-launcher-channel.mts — 干跑验证启动器的「更新通道」改造（不真装、不真启动）
 //
-// 做法：读真实启动器 → 替换三处副作用（npm install / start node / 补丁钩子）→
+// 做法：读真实启动器 → 替换副作用（npm install / start node / 补丁钩子）并禁用快路径 →
 // 写沙箱副本 → 用 cmd /c 真跑 → 断言分支走向与标记文件内容。
 // 覆盖：
 //   1) 无标记          → 走更新分支，标记写成 "<通道> <版本>"
@@ -59,7 +59,8 @@ const sandboxName = 'test.cmd'
 const dirName = dir
 const run = (): string => {
   try {
-    return execFileSync('cmd.exe', ['/d', '/s', '/c', sandboxName], { encoding: 'utf8', cwd: dirName, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 })
+    // DSH_WEB_FASTOPEN=0：干跑必须走完整启动分支，否则「已运行快路径」会带着 errorlevel 0 提前 exit /b 0。
+    return execFileSync('cmd.exe', ['/d', '/s', '/c', sandboxName], { encoding: 'utf8', cwd: dirName, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000, env: { ...process.env, DSH_WEB_FASTOPEN: '0' } })
   } catch (e: any) {
     return `EXIT ${e.status}\n${String(e.stdout ?? '')}${String(e.stderr ?? '')}`
   }
@@ -86,6 +87,10 @@ add('通道变更 → 不被旧标记挡住', /\[2\/3\] updating dsh/.test(third
 
 /* 4) 通道变量与取版本命令确实按通道解析 */
 add('取版本命令带通道', /npm view @deepseek-ai\/dsh@%DSH_CHANNEL% version/.test(original), '@%DSH_CHANNEL% 已注入')
+
+/* 4b) 2026-11-29 提速改造仍在位：已运行快路径 + 并行钩子入口 */
+add('快路径已接线', /dsh-web-fastopen\.mts/.test(original) && /exit \/b 0/.test(original), 'fastopen wired before the update check')
+add('钩子已并行化', /run-hooks\.mts/.test(original) && !/^[ \t]*node "%USERPROFILE%\\\.dsh\\patch-[a-z-]+\.mts"/m.test(original), 'single runner instead of 8 sequential calls')
 
 /* 5) 沙箱纯度：副本里不得残留任何真实 install / start / 补丁钩子（允许缩进形态） */
 const leaks: string[] = []

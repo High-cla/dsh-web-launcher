@@ -11,19 +11,20 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 |---|---|---|
 | `launcher/DSH-Web-Launcher.cmd` | 启动器：更新检查 → 跑补丁钩子 → 启动 DSH Web | `%USERPROFILE%\Desktop\` |
 | `launcher/dsh-web-boot.mts` | 引导器：`dsh --profile web --no-open`，抓取带 token 的登录 URL 再开浏览器 | `%USERPROFILE%\.dsh\` |
-| `hooks/*.mts` | 7 个启动期补丁（全部幂等，`npm install -g` 覆盖后自动重打） | `%USERPROFILE%\.dsh\` |
+| `hooks/*.mts` | 8 个启动期补丁 + `run-hooks.mts` 并行入口（全部幂等，`npm install -g` 覆盖后自动重打） | `%USERPROFILE%\.dsh\` |
 | `tools/verify-launcher-channel.mts` | 干跑验证：沙箱副本 + 副作用替换，验证启动器三个分支 | `%USERPROFILE%\.dsh\` |
 | `retired/*.mts` | 已停止调用的脚本（保留供回归复用，不部署）；运行位置的副本已移入 `%USERPROFILE%\.dsh\launcher-backups\retired\` | — |
 | `PATCHES.md` | 补丁台账：每条修什么、证据、复验命令、失效判据 | — |
 
 ## 启动流程
 
+0. **快路径（2026-11-29）**：`node dsh-web-fastopen.mts` 校验 `%LOCALAPPDATA%\dsh-web\last-url.txt` 里的 token URL —— 返回 2xx/3xx 就直接开浏览器并 `exit /b 0`（实测 ~0.9s）；401 / 连接拒绝则继续下面的完整启动。`set DSH_WEB_FASTOPEN=0` 强制完整启动。
 1. 读 `DSH_CHANNEL`（当前 `next`），用 `npm view` 取版本，与标记文件 `%USERPROFILE%\.dsh-web-version`（内容 `"<通道> <版本>"`）比对；不一致才 `npm install -g @deepseek-ai/dsh@<版本>` 并回写标记。
    - npm cache 不可写时探测并退回 `%LOCALAPPDATA%\dsh-npm-cache`（探测失败只是跳过更新，不阻塞启动）。
    - 标记带通道名：换通道即使版本串相同也会重新评估（版本可能跨通道回退）。
-2. 依次跑 7 个补丁钩子。**顺序有约束**：`install-heal` 必须最先——它可能触发整树重装，重装会擦掉其后钩子打的补丁。
+2. `node run-hooks.mts` 一次跑完 8 个补丁钩子（实测 **647ms → 189ms**）：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁），其余 7 个并行。全部幂等，任一失败只告警、不阻塞启动。
    - 另有一项 bili 降噪设置**不在钩子里**：`if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"`（写在启动器里）。环境变量必须进 dsh 进程，而钩子是子进程、改不了父进程 env；`~/.dsh/.env` 也不被 dsh 读取（见 [PATCHES.md](PATCHES.md) 第 8 条）。
-3. `start "DSH-Web" node dsh-web-boot.mts`：dsh 只认带 token 的登录 URL，裸 `http://127.0.0.1:3080` 必然 401，所以由引导器抓 URL 再开浏览器（单一 opener，避免重复标签页）。
+3. `start "DSH-Web" node dsh-web-boot.mts`：引导器**直连** `node …/@deepseek-ai/dsh/lib/bin.js --profile web --no-open`（省掉 `bash -lc` 的 356ms login shell 与 npm shim；入口找不到才回退 bash）。dsh 只认带 token 的登录 URL，裸 `http://127.0.0.1:3080` 必然 401，所以由引导器抓 URL → 写 `last-url.txt` → 开浏览器（单一 opener，避免重复标签页）。
 
 ## 补丁为什么必须每次启动重打
 
@@ -39,15 +40,16 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 node tools\verify-launcher-channel.mts        # 干跑，1.2s，无网络、无真实安装/启动
 ```
 
-它把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、沙箱无真实副作用。
+它把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**8 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用。运行干跑时内部固定 `DSH_WEB_FASTOPEN=0`（否则被替换成 echo 的快路径调用会留下 errorlevel 0，启动器提前 `exit /b 0`）。
 
 **执行前有 fail-closed 门禁**：替换后若仍残留真实 `npm install` / `start` / 钩子 `node` 调用 / `pause`，直接 `exit 1` 拒绝执行（旧版只在跑完后报告泄漏）。
 
 ## 已知坑（都踩过）
 
 - **干跑正则会漏匹配**：启动器里写的是 `call npm install  -g`（两个空格），写死单空格 `install -g` 会让干跑**真的执行一次全局安装**，进而把正在运行的服务端的 PTC runtime 路径打成悬空（`dsh-ptc-runtime-node/lib/process.js` MODULE_NOT_FOUND）。现在用 `install\s+-g`，并加了执行前门禁。
-- **CRLF**：`.cmd` 必须 CRLF（仓库里保持 185 个 CR = 行数）。`.mts` 在仓库里统一 LF；正文编辑工具会把 `.cmd` 整篇改写成 LF，node 两种都能跑，但 cmd 解析器对 EOL 敏感，部署前必须转回。
+- **CRLF**：`.cmd` 必须 CRLF（仓库里保持 122 个 CR = 行数）。`.mts` 在仓库里统一 LF；正文编辑工具会把 `.cmd` 整篇改写成 LF，node 两种都能跑，但 cmd 解析器对 EOL 敏感，部署前必须转回。
 - **转 CRLF 别逐行加 CR**：`perl -pi -e 's/\n/\r\n/'` 在已 CRLF 的行上会造出 `\r\r\n`（185 行 → 370 个 CR，`git diff` 变成整文件重写）。一次性 normalize 才对：`node -e "s.replace(/\r/g,'').replace(/\n/g,'\r\n')"`，再核对 `tr -cd '\r' | wc -c` 等于行数、`file` 报 `with CRLF line terminators`。
+- **快路径的 `last-url.txt` 会残留**：服务被 `taskkill` 杀掉时引导器来不及删文件。无害——每次启动都先校验（2xx/3xx 才复用），失效就覆盖。
 - **patch 备份会堆积**：脚本在目标旁边留 `*.prepatch-bak` / `*.bak-*`，`launcher-backups/` 里另有历史副本，排查时先看它们判断「补丁是否曾经打过」。
 
 ## 回滚

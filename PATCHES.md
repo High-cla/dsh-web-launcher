@@ -16,7 +16,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 > npm 是原生 Windows 程序：`--pack-destination` 必须给 `C:/...` 形式，给 MSYS 的 `/tmp/...` 会以 `C:\tmp\...` 解析并以 ENOENT 失败。
 
-## 保留（7 个，启动器逐个调用）
+## 保留（8 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
@@ -27,6 +27,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-subprocess-terminal-pid.mts` | ① node-pty 构造期 `pid=0` → `terminal_close` 报 `surviving pid: 0`；② 打包 conpty.dll 宿主不执行命令 | `dsh-subprocess-local/lib/index.js` | 均未修 |
 | `patch-live-compact-gate.mts` | `gate.js` 的 `PRESET_IDS` 缺 `mcp-opt`，默认 preset 的压缩接管失效 | `profiles/web/node_modules/dsh-live-compact/gate.js` | 未修 |
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
+| `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts
 
@@ -93,6 +94,36 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 复验：重启后开一个新会话跑一轮，`grep -c 'co-resident compression plugin' ~/.local/state/billion-context/bili.log` 不再增长（历史行保留）。
 - 恢复扫描：`setx BILI_CONFLICT_SCAN 1` 后重启；或把启动器里那行 `if not defined` 删掉。
 
+### 9. patch-iot-seams-memo.mts（2026-11-29 新增：启动提速）
+
+- 症状：不是功能 bug，是启动开销。V8 CPU profile（dsh web 启动 8.1s 那次采样）里 `spawnSync -> execSync -> defaultNodeModulesRoots` 占 **207ms + 197ms = 404ms**，全部堵在主线程。
+- 根因（`D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`）：① 全局 npm 根靠 `execSync("npm root -g")` 子进程取，而 node 就装在 npm 前缀下，可直接由 `process.execPath` 推导；② `defaultNodeModulesRoots()` 没有 memo，`candidates()` 与 `scopeAnchors()` 各自调它 → 一次启动至少跑两遍 execSync。
+- 做法：插入 `seamsGlobalRoot()`（execPath 推导 + `@deepseek-ai` 存在性校验，失败才回落 execSync，进程内 memo）与 `seamsRootsMemo`（按 `entry|home` 记忆；调用方注入了 `fs` 时不用 memo）。就地改行 + 标记 `seamsGlobalRoot`，不整篇重写。
+- 目标与 symlink：`profiles/web/node_modules/dsh-plugin-iot-thinking -> D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking`（实测 inode 相同、mtime 相同），改源文件两边同时生效，重装 profile 也不会丢。
+- 自检三道：结构断言（`npm root -g` 只剩 helper 里一处）+ 真 `import()` + 连调两次计时；任一失败 `copyFileSync(backup, TARGET)` 回滚。实测输出 `PATCH {"firstMs":1,"secondMs":0,"roots":14,...}`。
+- 逃生舱：`IOT_SEAMS_PATCH=off`；`IOT_SEAMS_FILE=<path>` 指向别的副本。上游把 signature / execSync 块 / `node:path` import 改形时，钩子**跳过并说明原因**，不硬改。
+
+## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
+
+测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。
+
+| 阶段 | 改前 | 改后 | 做法 |
+|---|---|---|---|
+| 补丁钩子 | 647ms（8 次 node 顺序冷启） | **189ms**（1 个 runner：install-heal 先单独跑，其余 7 个并行） | `hooks/run-hooks.mts` + 启动器一处调用 |
+| dsh 启动 | **9.01s** 中位数（`bash -lc 'dsh …'`） | **7.09s** 中位数（`node …/dsh/lib/bin.js`） | `launcher/dsh-web-boot.mts` 直连 node，找不到入口才回退 bash |
+| iot seam 解析 | 404ms | ~1ms | 第 9 条钩子 |
+| 重复启动 | 每次都 7–9s | **~0.9s** | `launcher/dsh-web-fastopen.mts` + `last-url.txt` |
+
+- 为什么 shell 层这么贵：`bash -c true` 185ms / `bash -lc true` **356ms** / `node -e 0` 78ms。`-l` 会 source `~/.bashrc`（含 `winpath.sh`），之后还要跑 npm 的 bash shim 再找一次 node。
+- 快路径：`dsh-web-boot.mts` 抓到 token URL 后写 `%LOCALAPPDATA%\dsh-web\last-url.txt`，服务退出时删除。启动器**第一步**（更新检查之前）就校验这个 URL：HTTP 2xx/3xx（dsh 实测 **303** = 认证通过后跳应用根）→ 开浏览器 `exit /b 0`；401/连接拒绝 → 走完整启动。窗口被 `taskkill` 杀掉时文件可能残留，但每次都校验，残留无害（下次就绪时被覆盖）。
+- 强制完整启动：`set DSH_WEB_FASTOPEN=0`。干跑验证器也靠这一条（否则沙箱里被 echo 替换的 `node` 调用留下 errorlevel 0，启动器会提前退出——这是本次实测踩到的坑，已在 `tools/verify-launcher-channel.mts` 里固定）。
+- 验证器现在 **8/8 PASS**：新增「快路径已接线」「钩子已并行化」两项断言。
+
+**已排除的死路**：`NODE_COMPILE_CACHE` 能生效（`getCompileCacheDir()` 返回目录、缓存长到 456K）但对启动无收益——1.4s 的 ESM 编译被 `node-addon-native-custom-loader` 直读源码绕过。MCP 冷启也不是瓶颈（fastctx 28ms、codebase-memory-mcp 294ms）。
+
+**已核查、本机不适用**：Windows Defender 排除项——`WinDefend` 服务与 `C:/Program Files/Windows Defender/MpCmdRun.exe` 都不存在，`Get-MpPreference` 不可用；磁盘 `HS-SSD-DK4000`（NVMe），`stat` 400 个 `node_modules` 条目 23ms。所以 8.2s↔12.5s 的方差来自机器瞬时负载，不是杀软。
+
+**已知但不改（MCP 双 spawn）**：每个 stdio MCP server 每轮被启动两次——MCP SDK 先用一个兄弟进程探测协议版本（`ProbeWindow.open` ← `negotiateEra` ← `negotiateStdioViaSibling`），随后才是 `dsh-mcp-client/lib/index.js:161` 的正式连接。SDK 的 `Client.connect` 在 `negotiation.kind === 'legacy'` 时走 `_connectPlainLegacy`（不探测），但 `dsh-mcp-client` 没暴露该选项；改 SDK dist 可省约 0.35s，代价是把协议行为钉死为 legacy → 暂不做。上一轮 `BILI_CONFLICT_SCAN` 那类改动不受影响：fastctx 与 codebase-memory 都能用 legacy 协议 `initialize` 正常应答（本机实测）。
 ## 已移除（2 个钩子 + 4 段注释，2026-11-22）
 
 | 钩子 | 移除理由 |
