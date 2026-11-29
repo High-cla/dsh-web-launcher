@@ -20,7 +20,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
-| `patch-dsh-install-heal.mts` | `npm install -g` 半装后全局树出现空包目录，dsh 启动即 `ERR_MODULE_NOT_FOUND`（静默闪退） | 全局 `@deepseek-ai/dsh/node_modules/*` | 守卫型，无可比对的锚点 |
+| `patch-dsh-install-heal.mts` | `npm install -g` 半装后全局树出现空包目录，dsh 启动即 `ERR_MODULE_NOT_FOUND`（静默闪退）；2026-11-29 起离线优先（缓存热时 27s 装完，断网也能自修） | 全局 `@deepseek-ai/dsh/node_modules/*` | 守卫型，无可比对的锚点 |
 | `dsh-agua-patch.mts` | 显式 `user-agent` 被 `attributionHeaders()` 覆盖 | `dsh-llm-pi-ai/lib/index.js` | 未修 |
 | `patch-prompt-library-source-kind.mts` | 插件写退役 `source: {kind:'plugin',plugin:'…'}`，V4 准入拒收并让下一轮失败 | `profiles/web/node_modules/@sunjuntao/dsh-prompt-library/lib/index.js` | 未修 |
 | `patch-pi-ai-output-clamp.mts` | 本地历史估算超窗 → 输出预算塌成 1/16，回复被截断 | `@earendil-works/pi-ai/dist/api/simple-options.js` | 未修 |
@@ -29,12 +29,66 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
-### 1. patch-dsh-install-heal.mts
+### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
 
 - 症状：`Error: Cannot find package "…\@deepseek-ai\cordis\index.js" … code ERR_MODULE_NOT_FOUND`，DSH-Web 窗口立刻关闭（看起来是「闪退」）。
-- 做法：逐个校验全局 dsh 的依赖目录里 `package.json` 存在且非空壳；缺失则 `npm install -g <同版本> --force`。`--check` 只报告不改动。
+- 检测：逐个校验全局 dsh 的依赖目录里 `package.json` 存在且非空壳。`--check` 只报告不改动（exit 1 = 需要修）。
+- 修复顺序（2026-11-29）：**离线预检** → **离线真装** → 校验 → **在线兜底**。
+  1. `npm install -g @deepseek-ai/dsh@<ver> --offline --dry-run --no-audit --no-fund`：完全从缓存解析、不写盘，先判定「缓存够不够」。
+  2. 预检通过 → `… --offline --force …`：真装，全程不发网络请求。
+  3. 预检失败或离线没修好 → `… --force …`：原来的在线行为，保持不变。
+- 为什么必须先预检：`--offline` 若在 reify 阶段才发现缓存缺件，可能留下半装的树；预检把判定提前到写盘之前（fail-closed）。
 - 顺序约束：**它必须是第一个钩子**——重装会整树替换，擦掉其后钩子打的补丁。
-- 复验：`node %USERPROFILE%\.dsh\patch-dsh-install-heal.mts --check` → `[dsh-heal] 全局树完好`，exit 0。
+- 逃生舱：`DSH_HEAL=off`（整钩子跳过）、`DSH_HEAL_OFFLINE=off`（跳过离线两步，直接在线）、`DSH_HEAL_PRINT_CMD=1`（只打印命令不执行，自检用）、`DSH_HEAL_DIR`（覆盖被测目录）。
+- 复验：`node %USERPROFILE%\.dsh\patch-dsh-install-heal.mts --check` → `[dsh-heal] 全局树完好`，exit 0，实测 **115ms**。
+- 命令模板（stub 抓到的真实 argv，见下方自检矩阵）：
+  `install -g @deepseek-ai/dsh@<ver> --offline --dry-run --no-audit --no-fund` →
+  `install -g @deepseek-ai/dsh@<ver> --offline --force --no-audit --no-fund` →
+  `install -g @deepseek-ai/dsh@<ver> --force --no-audit --no-fund`
+
+#### 为什么不按「安装完成标记」判定（2026-11-29 调研结论）
+
+社区常见建议是「`node_modules/.package-lock.json`（hidden lockfile）存在才算装完」。**这个标记对全局安装不成立**：
+
+| 证据 | 内容 |
+|---|---|
+| npm 源码 | `@npmcli/arborist/lib/arborist/reify.js:237`：`if (!this.options.global) { await this.actualTree.meta.save() … }` —— 全局安装**不落**隐藏锁文件 |
+| 锁文件名规则 | `arborist/lib/shrinkwrap.js:206,439`：`resolve(path, 'node_modules/.package-lock.json')`（仅本地/project 树） |
+| 本机实测 | 全局前缀 `%APPDATA%\npm` 无 `.package-lock.json`、无 `package.json`、无 `package-lock.json`；`…\@deepseek-ai\dsh\node_modules\.package-lock.json` 也不存在 |
+| 干净重装实测 | `npm install -g @deepseek-ai/dsh@0.2.2-rc.5 --offline --prefix <scratch>` → exit 0、672 包、27s、1.3G，**装完仍无** `node_modules/.package-lock.json` |
+| profile 树 | `~/.dsh/profiles/web/node_modules/.package-lock.json` **存在**（那是本地安装，npm 会写） |
+| `npm ci` | 全局前缀没有 `package.json`/lock，`npm ci --offline` 实测 **0.7s 就 exit 1**，不能用 |
+
+⇒ 全局树的「完整性」只能靠**结果校验**（依赖可解析）+ **痕迹**（残留的半装产物）判定；进程级保证得由我们自己加哨兵，不能指望 npm 的标记文件。
+
+#### 离线可行性实测（npm 11.12.1 / node v24.15.0）
+
+| 场景 | 命令 | 结果 |
+|---|---|---|
+| 缓存热时解析 | `npm install -g @deepseek-ai/dsh@0.2.2-rc.5 --offline --dry-run` | exit 0，**7.5s** |
+| 同上 + `--force` | 加 `--force` | exit 0，7.4s |
+| 版本不存在/未缓存 | `… @9.9.9 --offline --dry-run` | exit 1，**0.8s**（`ETARGET`，不卡网络超时） |
+| 离线真装 | `… --offline --prefix <scratch>` | exit 0，672 包，**27s**，1.3G |
+| 缓存规模 | `cacache.ls(%LOCALAPPDATA%/npm-cache/_cacache)` | 2287 条，其中 dsh 相关 1307 条，694MB |
+| 权威校验（备用） | `npm ls -g @deepseek-ai/dsh --depth=0` | exit 0，**1.1s** —— 只在「可疑但依赖齐全」时用，不能每次启动跑 |
+| 探测开销 | readdir 前缀根 137 项 + 5 次 existsSync | **0.16ms + 0.21ms** |
+
+缓存预热**不需要**额外动作：在线安装本身就把 tarball 写进 cache（本机 rc.5 全套就是 11-22 那次安装留下的），`npm cache add` 只会重复下载一遍。
+
+#### 自检矩阵（`node tools/test-install-heal.mts`，stub npm，不联网、不动真树）
+
+它自己建临时 fixture（`package.json` 只依赖一个假包）和 stub `npm.cmd`，把 stub 放到 PATH 最前，用 `DSH_HEAL_DIR` 指过去，六个用例（共 8 条断言）：
+
+| 用例 | 期望 | 实测 |
+|---|---|---|
+| 真树 `--check` | exit 0，无 npm 调用 | exit 0 / 0 calls / 115ms |
+| 破树 `--check` | exit 1，报缺失包名 | exit 1 / `[需修] 1 个包缺失/为空壳: fixture-dep` |
+| `DSH_HEAL_PRINT_CMD=1` | 打印三条命令、不执行 | exit 0 / 0 calls |
+| 预检通过 + 离线装成功 | 走离线，报「离线缓存，未联网」 | exit 0 / 2 calls（preflight、offline） |
+| 预检失败 | 回退在线，报「直接走在线安装」 | 2 calls（preflight、online） |
+| `DSH_HEAL_OFFLINE=off` | 只在线 | 1 call（online） |
+
+踩坑：写这类 stub 自检时，PATH 必须用 Windows 分号形式经 **Node 的 env** 注入（`PATH: STUB + ';' + process.env.PATH`）。在 bash 里 `PATH="C:/…;$PATH"` 会被 MSYS 二次转换，stub 不生效 → **真的 npm 被执行**（实测一次 `notarget`，因版本号是编的才没动真树）。
 
 ### 2. dsh-agua-patch.mts
 

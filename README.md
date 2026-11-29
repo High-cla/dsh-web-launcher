@@ -23,6 +23,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
    - npm cache 不可写时探测并退回 `%LOCALAPPDATA%\dsh-npm-cache`（探测失败只是跳过更新，不阻塞启动）。
    - 标记带通道名：换通道即使版本串相同也会重新评估（版本可能跨通道回退）。
 2. `node run-hooks.mts` 一次跑完 8 个补丁钩子（实测 **647ms → 189ms**）：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁），其余 7 个并行。全部幂等，任一失败只告警、不阻塞启动。
+   - `install-heal` 现在是**离线优先**：全局树缺包时先 `--offline --dry-run` 判定缓存够不够（约 7.5s，不写盘），够就纯缓存重装（实测 672 包 27s，不发网络请求），不够或没修好才回退在线 `--force`。断网也能自修。
    - 另有一项 bili 降噪设置**不在钩子里**：`if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"`（写在启动器里）。环境变量必须进 dsh 进程，而钩子是子进程、改不了父进程 env；`~/.dsh/.env` 也不被 dsh 读取（见 [PATCHES.md](PATCHES.md) 第 8 条）。
 3. `start "DSH-Web" node dsh-web-boot.mts`：引导器**直连** `node …/@deepseek-ai/dsh/lib/bin.js --profile web --no-open`（省掉 `bash -lc` 的 356ms login shell 与 npm shim；入口找不到才回退 bash）。dsh 只认带 token 的登录 URL，裸 `http://127.0.0.1:3080` 必然 401，所以由引导器抓 URL → 写 `last-url.txt` → 开浏览器（单一 opener，避免重复标签页）。
 
@@ -37,10 +38,13 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 ## 验证
 
 ```bash
-node tools\verify-launcher-channel.mts        # 干跑，1.2s，无网络、无真实安装/启动
+node tools\verify-launcher-channel.mts        # 启动器干跑，1.2s，无网络、无真实安装/启动 —— 10 项
+node tools\test-install-heal.mts              # 自愈钩子分支矩阵，数秒，stub npm —— 8 项
 ```
 
-它把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**8 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用。运行干跑时内部固定 `DSH_WEB_FASTOPEN=0`（否则被替换成 echo 的快路径调用会留下 errorlevel 0，启动器提前 `exit /b 0`）。
+验证器把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**10 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用、**启动器纯 ASCII**、**无碎片命令执行**（`is not recognized`）。
+
+`test-install-heal.mts` 用 stub `npm.cmd` 覆盖自愈钩子的六种处境（真树/破树/只打印/离线成功/预检失败回退在线/关闭离线），断言命令序列与最终结论，全程不联网、不动真树。运行干跑时内部固定 `DSH_WEB_FASTOPEN=0`（否则被替换成 echo 的快路径调用会留下 errorlevel 0，启动器提前 `exit /b 0`）。
 
 **执行前有 fail-closed 门禁**：替换后若仍残留真实 `npm install` / `start` / 钩子 `node` 调用 / `pause`，直接 `exit 1` 拒绝执行（旧版只在跑完后报告泄漏）。
 
@@ -57,7 +61,7 @@ node tools\verify-launcher-channel.mts        # 干跑，1.2s，无网络、无�
 
 1. 单文件：`%USERPROFILE%\.dsh\launcher-backups\` 里找 `*.pre-<原因>-<时间戳>` 覆盖回去。
 2. 启动器：`copy /Y "%USERPROFILE%\.dsh\launcher-backups\DSH-Web-Launcher.cmd.pre-repo-*.bak" "%USERPROFILE%\Desktop\DSH-Web-Launcher.cmd"`。
-3. 全局树被 `npm install -g` 打断时：重跑启动器（`install-heal` 钩子会校验并 `npm install -g --force` 修复），或手工 `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`。
+3. 全局树被 `npm install -g` 打断时：重跑启动器（`install-heal` 钩子会校验并修复，**优先从 npm 缓存离线重装**，失败再联网），或手工 `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`。想确认是否完好：`node %USERPROFILE%\.dsh\patch-dsh-install-heal.mts --check`（115ms，exit 1 = 需要修）。
 
 ## 环境
 
