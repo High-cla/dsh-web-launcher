@@ -47,8 +47,9 @@ node tools\verify-launcher-channel.mts        # 干跑，1.2s，无网络、无�
 ## 已知坑（都踩过）
 
 - **干跑正则会漏匹配**：启动器里写的是 `call npm install  -g`（两个空格），写死单空格 `install -g` 会让干跑**真的执行一次全局安装**，进而把正在运行的服务端的 PTC runtime 路径打成悬空（`dsh-ptc-runtime-node/lib/process.js` MODULE_NOT_FOUND）。现在用 `install\s+-g`，并加了执行前门禁。
-- **CRLF**：`.cmd` 必须 CRLF（仓库里保持 122 个 CR = 行数）。`.mts` 在仓库里统一 LF；正文编辑工具会把 `.cmd` 整篇改写成 LF，node 两种都能跑，但 cmd 解析器对 EOL 敏感，部署前必须转回。
-- **转 CRLF 别逐行加 CR**：`perl -pi -e 's/\n/\r\n/'` 在已 CRLF 的行上会造出 `\r\r\n`（185 行 → 370 个 CR，`git diff` 变成整文件重写）。一次性 normalize 才对：`node -e "s.replace(/\r/g,'').replace(/\n/g,'\r\n')"`，再核对 `tr -cd '\r' | wc -c` 等于行数、`file` 报 `with CRLF line terminators`。
+- **CRLF + 纯 ASCII**：`.cmd` 必须 CRLF（仓库里保持 122 个 CR = 行数）**且只能含 ASCII 字节**。`.mts` 在仓库里统一 LF；正文编辑工具会把 `.cmd` 整篇改写成 LF，node 两种都能跑，但 cmd 解析器对 EOL 敏感，部署前必须转回。
+- **`.cmd` 里别写中文注释**：cmd.exe 按固定块读取批处理文件，UTF-8 多字节字符被切断后，碎片会被当成命令执行 —— 实测报 `'完整启动:' is not recognized`、`'不跑补丁:'`、`'��下次冷启动生效。'` 等。功能不受影响（后续命令照跑），但满屏噪声、且说明解析器已经错位。解释性中文写在 `README.md` / `PATCHES.md`；失败由 `verify-launcher-channel.mts` 的「启动器纯 ASCII」项拦下（负向对照：把注释改回中文 → `900 bytes > 0x7f` FAIL）。
+- **转 CRLF 别逐行加 CR**：`perl -pi -e 's/\n/\r\n/'` 在已 CRLF 的行上会造出 `\r\r\n`（185 行 → 370 个 CR，`git diff` 变成整文件重写）。一次性 normalize 才对：`node -e "s.replace(/\r/g,'').replace(/\n/g,'\r\n')"`，再核对 `tr -cd '\015' | wc -c` 等于行数（`tr` 不解释 `\r`，写 `'\r'` 会变成数小写字母 r）、`file` 报 `with CRLF line terminators`。
 - **快路径的 `last-url.txt` 会残留**：服务被 `taskkill` 杀掉时引导器来不及删文件。无害——每次启动都先校验（2xx/3xx 才复用），失效就覆盖。
 - **patch 备份会堆积**：脚本在目标旁边留 `*.prepatch-bak` / `*.bak-*`，`launcher-backups/` 里另有历史副本，排查时先看它们判断「补丁是否曾经打过」。
 

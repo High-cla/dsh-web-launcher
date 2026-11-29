@@ -91,6 +91,15 @@ add('取版本命令带通道', /npm view @deepseek-ai\/dsh@%DSH_CHANNEL% versio
 /* 4b) 2026-11-29 提速改造仍在位：已运行快路径 + 并行钩子入口 */
 add('快路径已接线', /dsh-web-fastopen\.mts/.test(original) && /exit \/b 0/.test(original), 'fastopen wired before the update check')
 add('钩子已并行化', /run-hooks\.mts/.test(original) && !/^[ \t]*node "%USERPROFILE%\\\.dsh\\patch-[a-z-]+\.mts"/m.test(original), 'single runner instead of 8 sequential calls')
+/* 4c) .cmd 必须纯 ASCII：cmd.exe 按固定块读取批处理，UTF-8 中文注释会被切断成乱码碎片、碎片还被当命令执行（实测 '完整启动:' is not recognized） */
+const rawBytes = readFileSync(LAUNCHER)
+let nonAscii = 0
+for (const b of rawBytes) if (b > 0x7f) nonAscii++
+add('启动器纯 ASCII', nonAscii === 0, nonAscii === 0 ? 'no byte > 0x7f' : `${nonAscii} bytes > 0x7f`)
+
+/* 4d) 干跑输出不得出现 "is not recognized"：证明注释没被拆成可执行碎片 */
+const stray = (first.match(/is not recognized as an internal or external command/g) ?? []).length
+add('无碎片命令执行', stray === 0, stray === 0 ? 'clean parse' : `${stray} stray command(s)`)
 
 /* 5) 沙箱纯度：副本里不得残留任何真实 install / start / 补丁钩子（允许缩进形态） */
 const leaks: string[] = []

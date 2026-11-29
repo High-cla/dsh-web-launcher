@@ -19,11 +19,11 @@ echo   channel: %DSH_CHANNEL%
 echo ============================================
 echo.
 rem --- FAST PATH (2026-11-29) -------------------------------------------------------------------------
-rem   dsh-web-boot.mts 抓到带 token 的登录 URL 后写 %LOCALAPPDATA%\dsh-web\last-url.txt，服务退出时删除该文件。
-rem   dsh-web-fastopen.mts 先验证这个 URL 仍返回 200：是就直接开浏览器并退出（实测 ~0.3s），
-rem   而不必重跑更新检查 + 补丁 + ~8s 的插件装载。URL 失效（401 / 连接拒绝）时自动退回完整启动。
-rem   本窗口已有服务在跑时不会再更新 dsh；新版本在下次冷启动生效。
-rem   强制完整启动: set DSH_WEB_FASTOPEN=0
+rem   dsh-web-boot.mts captures the token-bearing login URL and writes it to %LOCALAPPDATA%\dsh-web\last-url.txt;
+rem   the dsh child deletes that file on exit. dsh-web-fastopen.mts probes the URL once (2xx/3xx = server alive):
+rem   valid -> open the browser and exit (~0.3s); dead (401 / refused) -> fall through to the full start below.
+rem   While a server runs, dsh is NOT updated; a new version applies on the next cold start.
+rem   Force a full start: set DSH_WEB_FASTOPEN=0
 if not "%DSH_WEB_FASTOPEN%"=="0" if exist "%USERPROFILE%\.dsh\dsh-web-fastopen.mts" (
     node "%USERPROFILE%\.dsh\dsh-web-fastopen.mts"
     if not errorlevel 1 (
@@ -84,19 +84,19 @@ echo.
 
 :boot
 rem --- PATCH HOOKS (idempotent, parallel) --------------------------------------------------------------
-rem 2026-11-29: 8 个钩子改由 run-hooks.mts 并行执行（顺序时是 8 次 node 冷启，实测 647ms -> 并行 ~150ms）。
-rem   顺序语义保留: run-hooks.mts 先单独跑 patch-dsh-install-heal —— 它可能重装整棵全局 dsh 树，
-rem   而重装会覆盖其它钩子刚打上的补丁；其余 7 个互不触碰同一文件，于是并行跑。
-rem   任一钩子失败只告警、不阻塞启动（与改造前一致）。每个钩子的理由与逃生舱见 PATCHES.md。
-rem   临时不跑补丁: set DSH_SKIP_HOOKS=1
+rem 2026-11-29: all 8 hooks run through run-hooks.mts in parallel (serial = 8 node cold starts, 647ms -> ~150ms).
+rem   One ordering constraint stays: run-hooks.mts runs patch-dsh-install-heal alone first, because it may
+rem   reinstall the whole global dsh tree and that would wipe patches the other hooks just applied. The other 7
+rem   touch disjoint files, so they run in parallel. A failing hook only warns (as before) and never blocks the start.
+rem   See PATCHES.md for why each hook exists; skip them all for one run: set DSH_SKIP_HOOKS=1
 if not defined DSH_SKIP_HOOKS if exist "%USERPROFILE%\.dsh\run-hooks.mts" (
     node "%USERPROFILE%\.dsh\run-hooks.mts"
     if errorlevel 1 echo [warn] some patch hooks failed - see messages above; continuing to start.
 )
 
-rem bili 并存压缩器扫描（A, 2026-11-27）: 唯一开关是环境变量 BILI_CONFLICT_SCAN=0（bili 读 process.env；
-rem   dsh 0.2.2-rc.5 不读 ~/.dsh/.env），所以只能在启动器里 set，由 node dsh-web-boot.mts -> dsh 子进程继承。
-rem   if not defined 尊重已有的用户级设置；恢复扫描: setx BILI_CONFLICT_SCAN 1 后重启。
+rem bili co-resident-compressor scan (A, 2026-11-27): the only switch is env BILI_CONFLICT_SCAN=0 (bili reads
+rem   process.env; dsh 0.2.2-rc.5 never loads ~/.dsh/.env), so it must be set here and inherited by the dsh child.
+rem   "if not defined" keeps a user-level setting. Re-enable the scan: setx BILI_CONFLICT_SCAN 1, then restart.
 if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"
 
 echo [3/3] starting DSH Web - http://127.0.0.1:3080 ...
