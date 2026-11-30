@@ -1,18 +1,27 @@
 #!/usr/bin/env node
-// patch-ptc-preset-win-bash.mts — ops-ptc 预设在本机 Windows 上恢复 bash（幂等钩子）
+// patch-ptc-preset.mts — ops-ptc 预设本机化（幂等钩子，2026-11-30）
 //
 // 目标文件: <profile>/node_modules/dsh-ops/presets/ops-ptc.patch.yml
-// 它是 @deepseek-ai/dsh-web-app/presets/ptc.patch.yml 的生成副本（只改身份），由 dsh-ops 在运行时用宿主
-// loadOverlayPatches 解析后 registry.register，所以改它=改工具面，不需要碰上游宿主预设。上游在该片段里把
-// tool-bash 在 win32 上 disabled（!!js 平台表达式），本机因此没有官方 bash 工具；本钩子把它换成一个带
-// isolate.shell 的组，组内 shell 执行器改用 dsh-gitbash-shell/shell（Git for Windows），并让 tool-pwsh
-// 静态 disabled。
+// 它是 @deepseek-ai/dsh-web-app/presets/ptc.patch.yml 的生成副本（只改身份），由 dsh-ops 用宿主
+// loadOverlayPatches 解析后 registry.register（register.js:35 FRAGMENT_FILE / :363 load+register），
+// 所以改它=改工具面，不用碰上游宿主预设。三处本机化：
+//   1) bash  —— 上游把 tool-bash 在 win32 上 disabled（!!js 平台表达式），换成 isolate.shell 组
+//               + dsh-gitbash-shell/shell 执行器；tool-pwsh 改静态 disabled。
+//   2) 压缩  —— compaction-basic 显式 auto:false + thresholdRatio:0.85，自动压缩交给 profile 里的
+//               dsh-live-compact / billion-context（与 @local/dsh-mcp-opt-preset 同一取值）。
+//   3) Ralph —— delegation 组内 tool-workflow 之后加 tool-ralph（subagentProvider: spawn, maxRounds: 64）。
 //
-// 为什么必须用组 + isolate.shell：tool-bash 解析的是 cordis 的 shell 服务；宿主平面的执行器是
-// @deepseek-ai/dsh-bash-sandbox，只有把 provider 放进带 isolate.shell 的组内，组内 tool-bash 才解析到它。
+// 为什么 bash 必须用组 + isolate.shell: tool-bash 解析的是 cordis 的 shell 服务；宿主平面挂的是
+// @deepseek-ai/dsh-bash-sandbox，只有把 provider 放进 isolate.shell 的组里，组内 tool-bash 才解析到它。
 //
-// 失败语义: 钩子幂等；任一断言不过就回滚备份并以非零退出（启动器只告警，不阻塞启动）。
-// 逃生舱: DSH_PTC_BASH=off（不动文件）；DSH_PTC_PRESET=<path>（换目标）；DSH_PROFILE=<name>；--check（只检查）
+// 本机真实状态（别按「没有 bash」传话）: dsh-ops 自己在 win32 上发布 ops_bash（bundled Nuibash payload，
+// lib/presets/defaults.js 的 ops-ptc 行 shell:true + builtin.js:46 的 platform 判断），并用 hidePwsh 顶掉
+// 官方 pwsh；但 SHELL_OFFICIAL_NAMES 只有 pwsh/pwsh_persistent，不含 bash，所以补回来的官方 bash 不会被隐藏。
+// 本钩子要补的是那个「官方 bash 工具」（in-process、gitbash 沙箱语义），不是「唯一 bash 能力」。
+//
+// 失败语义: 幂等；任一断言不过就回滚备份并非零退出（启动器只告警，不阻塞启动）。
+// 逃生舱: DSH_PTC_BASH=off（整个钩子不动）；DSH_PTC_ALIGN=off（只补 bash，跳过压缩/Ralph 两项）；
+//         DSH_PTC_PRESET=<path>（换目标）；DSH_PROFILE=<name>；--check（只检查）
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -24,10 +33,10 @@ const PROFILE_DIR = process.env.DSH_PROFILE_DIR || join(HOME, '.dsh', 'profiles'
 const TARGET = process.env.DSH_PTC_PRESET || join(PROFILE_DIR, 'node_modules', 'dsh-ops', 'presets', 'ops-ptc.patch.yml')
 const BACKUP_DIR = join(HOME, '.dsh', 'launcher-backups')
 const CHECK = process.argv.includes('--check')
+const ALIGN = process.env.DSH_PTC_ALIGN !== 'off'
 
-// 官方行（上游逐字节），10 个空格缩进；三行一组。
+// P0：官方 tool-bash 行（上游逐字节，10 空格缩进，三行一组）。
 const BASH_ROW_RE = /^( {10})- id: tool-bash\n {12}name: '@deepseek-ai\/dsh-tool-bash'\n {12}disabled: !!js process\.platform === 'win32'\n/m
-// pwsh 行同理；只替换 disabled 这一行。
 const PWSH_DISABLED_RE = /^( {10}- id: tool-pwsh\n {12}name: '@deepseek-ai\/dsh-tool-pwsh'\n) {12}disabled: !!js process\.platform !== 'win32'\n/m
 
 const BASH_GROUP = [
@@ -44,6 +53,24 @@ const BASH_GROUP = [
   "                  bashPath: ''",
   "              - id: tool-bash",
   "                name: '@deepseek-ai/dsh-tool-bash'",
+].join("\n") + "\n"
+
+// P1a：压缩组里的 compaction-basic 行（14 空格缩进）。
+const COMPACTION_ROW_RE = /^( {14}- id: compaction-basic\n {16}name: '@deepseek-ai\/dsh-compaction-basic'\n)/m
+const COMPACTION_CFG = [
+  "                config:",
+  "                  auto: false",
+  "                  thresholdRatio: 0.85",
+].join("\n") + "\n"
+
+// P1b：delegation 组里的 tool-workflow 行（两行 disabled，14 空格缩进）——Ralph 插在它后面。
+const WORKFLOW_ROW_RE = /^( {14}- id: tool-workflow\n {16}name: '@deepseek-ai\/dsh-tool-workflow'\n {16}disabled: true\n)/m
+const RALPH_ROW = [
+  "              - id: tool-ralph",
+  "                name: '@deepseek-ai/dsh-tool-ralph'",
+  "                config:",
+  "                  subagentProvider: spawn",
+  "                  maxRounds: 64",
 ].join("\n") + "\n"
 
 function fail(message) {
@@ -104,19 +131,40 @@ async function problemsOf(file) {
   const pwsh = plugins.find((row) => row.id === 'tool-pwsh')
   if (!pwsh) issues.push('缺 tool-pwsh 行')
   else if (pwsh.disabled !== true) issues.push('tool-pwsh 不是静态 disabled: true')
+  if (ALIGN) {
+    const compaction = plugins.find((row) => row.id === 'compaction')
+    const basic = Array.isArray(compaction?.config) ? compaction.config.find((row) => row.id === 'compaction-basic') : undefined
+    if (!basic) issues.push('压缩组里缺 compaction-basic')
+    else {
+      if (basic.config?.auto !== false) issues.push('compaction-basic.auto 应为 false')
+      if (basic.config?.thresholdRatio !== 0.85) issues.push('compaction-basic.thresholdRatio 应为 0.85')
+    }
+    const delegation = plugins.find((row) => row.id === 'delegation')
+    const ralph = Array.isArray(delegation?.config) ? delegation.config.find((row) => row.id === 'tool-ralph') : undefined
+    if (!ralph) issues.push('delegation 组里缺 tool-ralph')
+    else {
+      if (ralph.name !== '@deepseek-ai/dsh-tool-ralph') issues.push('tool-ralph 名字不对')
+      if (ralph.config?.subagentProvider !== 'spawn') issues.push('tool-ralph.subagentProvider 应为 spawn')
+      if (ralph.config?.maxRounds !== 64) issues.push('tool-ralph.maxRounds 应为 64')
+    }
+  }
   return issues
 }
 
-// 廉价结构检查（正则，不加载宿主）：正常启动走这条，省掉 loadOverlayPatches 的 ~150ms。
+// 廉价结构检查（正则，不加载宿主）：正常启动走这条，省掉 loadOverlayPatches 的一次解析。
 // 只在它报警时才用 problemsOf() 做完整解析复核。
 function cheapIssues(text) {
   const issues = []
   if (!/^ {10}- id: bash-shell\n/m.test(text)) issues.push('缺 bash-shell 行')
-  if (!/^ {12}name: 'dsh-gitbash-shell\/shell'\n/m.test(text)) issues.push('缺 dsh-gitbash-shell/shell 行')
+  if (!/^ {16}name: 'dsh-gitbash-shell\/shell'\n/m.test(text)) issues.push('缺 dsh-gitbash-shell/shell 行')
   if (!/^ {12}isolate:\n {14}shell: true\n/m.test(text)) issues.push('缺 isolate.shell')
   if (BASH_ROW_RE.test(text)) issues.push('顶层仍是官方 tool-bash 行')
   const pwsh = /^ {10}- id: tool-pwsh\n {12}name: '@deepseek-ai\/dsh-tool-pwsh'\n {12}disabled: true\n/m
   if (!pwsh.test(text)) issues.push('tool-pwsh 不是静态 disabled: true')
+  if (ALIGN) {
+    if (!/^ {18}auto: false\n/m.test(text)) issues.push('缺 auto: false')
+    if (!/^ {14}- id: tool-ralph\n/m.test(text)) issues.push('缺 tool-ralph 行')
+  }
   return issues
 }
 
@@ -145,41 +193,51 @@ try {
 }
 
 const original = readFileSync(TARGET, 'utf8')
-const alreadyPatched = original.includes("'dsh-gitbash-shell/shell'") && original.includes('- id: bash-shell')
+const bashDone = original.includes("- id: bash-shell") && original.includes("'dsh-gitbash-shell/shell'")
+const alignDone = original.includes('- id: tool-ralph') && /^ {18}auto: false$/m.test(original)
+// 分项判定：bash 与 align 各自可能已打过（例如先用 ALIGN=off 只补了 bash），只补缺的那部分。
+const needBash = !bashDone
+const needAlign = ALIGN && !alignDone
 
 if (CHECK) {
   const issues = await problemsOf(TARGET)
   if (issues.length === 0) {
-    console.log('OK     ops-ptc 已是「Windows 有 bash」形态')
+    console.log('OK     ops-ptc 已是本机形态（bash 组' + (ALIGN ? ' + 压缩交棒 + Ralph' : '') + '）')
     process.exit(0)
   }
   console.log('[需修] ' + issues.join('; '))
   process.exit(1)
 }
 
-if (alreadyPatched) {
+if (!needBash && !needAlign) {
   // 快路径：文本标记齐全就直接跳过；只有在廉价检查报警时才付完整解析的代价。
   if (cheapIssues(original).length === 0) {
-    console.log('SKIP   ops-ptc 已打过（bash-shell 组在位）')
+    console.log('SKIP   ops-ptc 已打过（' + (ALIGN ? 'bash 组 + 压缩交棒 + Ralph' : 'bash 组') + ' 在位）')
     process.exit(0)
   }
   const issues = await problemsOf(TARGET)
   if (issues.length === 0) {
-    console.log('SKIP   ops-ptc 已打过（bash-shell 组在位）')
+    console.log('SKIP   ops-ptc 已打过（形态正确）')
     process.exit(0)
   }
   fail('已是补丁形态但结构不对: ' + issues.join('; '))
 }
 
-if (countMatches(original, BASH_ROW_RE) !== 1) fail('官方 tool-bash 行不唯一（上游片段变了？先人工看一眼 ' + TARGET + '）')
-if (countMatches(original, PWSH_DISABLED_RE) !== 1) fail('官方 tool-pwsh disabled 行不唯一，无法安全替换')
-
-const patched = original
-  .replace(BASH_ROW_RE, () => BASH_GROUP)
-  .replace(PWSH_DISABLED_RE, (_m, head) => head + '            disabled: true\n')
+let patched = original
+if (needBash) {
+  if (countMatches(patched, BASH_ROW_RE) !== 1) fail('官方 tool-bash 行不唯一（上游片段变了？先人工看一眼 ' + TARGET + '）')
+  if (countMatches(patched, PWSH_DISABLED_RE) !== 1) fail('官方 tool-pwsh disabled 行不唯一，无法安全替换')
+  patched = patched.replace(BASH_ROW_RE, () => BASH_GROUP)
+  patched = patched.replace(PWSH_DISABLED_RE, (_m, head) => head + '            disabled: true\n')
+}
+if (needAlign) {
+  if (countMatches(patched, COMPACTION_ROW_RE) !== 1) fail('compaction-basic 行不唯一，跳过压缩配置（上游变了？）')
+  if (countMatches(patched, WORKFLOW_ROW_RE) !== 1) fail('tool-workflow 行不唯一，跳过 Ralph（上游变了？）')
+  patched = patched.replace(COMPACTION_ROW_RE, (_m, head) => head + COMPACTION_CFG)
+  patched = patched.replace(WORKFLOW_ROW_RE, (_m, head) => head + RALPH_ROW)
+}
 
 // 先写临时文件解析一遍：解析不过就绝不碰真文件。
-const dir = dirname(TARGET)
 const tmp = TARGET + '.tmp-' + process.pid
 writeFileSync(tmp, patched)
 const issues = await problemsOf(tmp)
@@ -187,7 +245,7 @@ rmSync(tmp, { force: true })
 if (issues.length > 0) fail('补丁后结构不对，未改动真文件: ' + issues.join('; '))
 
 mkdirSync(BACKUP_DIR, { recursive: true })
-const backup = join(BACKUP_DIR, 'ops-ptc.patch.yml.pre-win-bash-' + stamp())
+const backup = join(BACKUP_DIR, 'ops-ptc.patch.yml.pre-local-' + stamp() + '-' + process.pid)
 copyFileSync(TARGET, backup)
 const staged = TARGET + '.staged-' + process.pid
 writeFileSync(staged, patched)
@@ -203,5 +261,6 @@ if (after.length > 0) {
   copyFileSync(backup, TARGET)
   fail('回读自检失败，已回滚: ' + after.join('; '))
 }
-console.log('PATCH  ops-ptc: bash-shell 组 + dsh-gitbash-shell/shell（pwsh 静态 off）')
+const done = [needBash ? 'bash 组（gitbash 执行器）' : null, needAlign ? 'compaction auto:false' : null, needAlign ? 'tool-ralph' : null].filter(Boolean)
+console.log('PATCH  ops-ptc: ' + done.join(' + '))
 console.log('       backup: ' + backup)

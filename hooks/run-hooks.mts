@@ -19,7 +19,7 @@ const REST = [
   'patch-live-compact-gate',
   'patch-live-compact-auto-off',
   'patch-iot-seams-memo',
-  'patch-ptc-preset-win-bash',
+  'patch-ptc-preset',
 ]
 
 function runOne(name) {

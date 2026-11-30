@@ -24,6 +24,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
    - 标记带通道名：换通道即使版本串相同也会重新评估（版本可能跨通道回退）。
 2. `node run-hooks.mts` 一次跑完 9 个补丁钩子（实测 **647ms → 约 200ms**）：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁），其余 8 个并行。全部幂等，任一失败只告警、不阻塞启动。
    - `install-heal` 现在是**离线优先**：全局树缺包时先 `--offline --dry-run` 判定缓存够不够（约 7.5s，不写盘），够就纯缓存重装（实测 672 包 27s，不发网络请求），不够或没修好才回退在线 `--force`。断网也能自修。
+   - `patch-ptc-preset` 把 `ops-ptc` 预设片段本机化（三处）：Windows 上补回官方 `bash`（`isolate.shell` 组 + `dsh-gitbash-shell/shell`，否则该预设只有 pwsh）、`compaction-basic` 显式 `auto: false` 交棒 live-compact/bili（配套：`patch-live-compact-gate` 的 `PRESET_IDS` 已加 `ops-ptc`）、delegation 组补 `tool-ralph`（`maxRounds: 64`）。`DSH_PTC_ALIGN=off` 可只补 bash。
    - 另有一项 bili 降噪设置**不在钩子里**：`if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"`（写在启动器里）。环境变量必须进 dsh 进程，而钩子是子进程、改不了父进程 env；`~/.dsh/.env` 也不被 dsh 读取（见 [PATCHES.md](PATCHES.md) 第 8 条）。
 3. `start "DSH-Web" node dsh-web-boot.mts`：引导器**直连** `node …/@deepseek-ai/dsh/lib/bin.js --profile web --no-open`（省掉 `bash -lc` 的 356ms login shell 与 npm shim；入口找不到才回退 bash）。dsh 只认带 token 的登录 URL，裸 `http://127.0.0.1:3080` 必然 401，所以由引导器抓 URL → 写 `last-url.txt` → 开浏览器（单一 opener，避免重复标签页）。
 

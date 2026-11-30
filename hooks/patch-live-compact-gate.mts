@@ -23,7 +23,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const WANT = ['mcp-opt', 'preset-mcp-opt']
+// 2026-11-30: ops-ptc 也走同一套（它的 compaction-basic 已由 patch-ptc-preset 设为 auto:false，若不接管就没人压缩）。
+const WANT = ['mcp-opt', 'preset-mcp-opt', 'ops-ptc', 'preset-ops-ptc']
 const STOCK = '@deepseek-ai/dsh-compaction-basic'
 const OUR_ENGINE = 'dsh-live-compact'
 const argv = process.argv.slice(2)
