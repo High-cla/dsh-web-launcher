@@ -20,6 +20,7 @@ const REST = [
   'patch-live-compact-auto-off',
   'patch-iot-seams-memo',
   'patch-ptc-preset',
+  'patch-ops-always-loaded',
 ]
 
 function runOne(name) {

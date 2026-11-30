@@ -16,7 +16,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 > npm 是原生 Windows 程序：`--pack-destination` 必须给 `C:/...` 形式，给 MSYS 的 `/tmp/...` 会以 `C:\tmp\...` 解析并以 ENOENT 失败。
 
-## 保留（9 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
+## 保留（10 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
@@ -28,6 +28,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-live-compact-gate.mts` | `gate.js` 的 `PRESET_IDS` 缺 `mcp-opt`，默认 preset 的压缩接管失效 | `profiles/web/node_modules/dsh-live-compact/gate.js` | 未修 |
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
 | `patch-ptc-preset.mts` | ops-ptc 预设片段四处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph`；④ 启用 `workflow-ptc`（Ralph 的 `workflowEngine` 提供者，`tool-workflow` 仍 disabled） | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
+| `patch-ops-always-loaded.mts` | ops-ptc 的 7 个常用 PTC API 每轮先 `ops_load_sdk` 才可用；热重载 remount 又把 `selected` 归零，税反复交 | `profiles/web/cordis.patch.yml` 的 `dsh-ops` → `ops-ptc.alwaysLoaded` | 无上游锚点（纯用户层配置，上游不认识该键的默认值） |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
@@ -194,13 +195,26 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 负向对照（证明断言有效）：修前 `--check` → `[需修] workflow-ptc 仍 disabled（Ralph 等不到 workflowEngine）` exit 1；修后 `OK … exit 0`。廉价检查里同样加了这条负向正则（`ENGINE_ROW_RE` 命中即报警），正常启动不必付完整解析代价。
 - 结构断言（随 `--check` 一起）：`delegation` 组内存在 `workflow-ptc` 且 `disabled !== true`；`tool-workflow` 若存在必须 `disabled === true`。
 - 教训：加一个 inject 外部服务的工具，必须同时确认「提供者在本 isolate 组内且已启用」；上游预设里 disabled 的行不是文档而是**契约**，改工具面时要连带检查服务依赖。
+### 11. patch-ops-always-loaded.mts（2026-11-30 新增：ops-ptc 常驻 PTC API）
+
+- 症状：ops-ptc 会话里 `glob/grep/read_files/stat/edit_file/write_file/diff` 按需加载，每轮第一次用都得先 `ops_load_sdk` 一轮；而 `patchReload: live` 保存配置即热重载 dsh-ops 行，热重载 remount 会把 `selected` 归零（`dsh-ops/lib/publication/ptc.js:244`、`:421-432`），于是这笔「先加载」的税反复交。
+- 做法：给 profile `cordis.patch.yml` 里 `- id: dsh-ops` 条目的 `config.ops-ptc` 段加一行 `alwaysLoaded: ["glob", "grep", "read_files", "stat", "edit_file", "write_file", "diff"]`（与 `batchingGuidance: true` 同列，6 空格缩进）。
+- 不写 `allowedTools` 的理由：`parsePtcConfig` 的缺省值就是 `PTC_LOADABLE_TOOLS`（`dsh-ops/lib/ptc/config.js:36` = `FILE_TOOLS + PTC_TOOLS` 去掉 `PTC_RESIDENT_TOOLS`，本机 16 个）；写死会在 dsh-ops 升级新增 API 后静默收窄池子。子集关系交给校验器：同文件 `:31-32` 对 `alwaysLoaded` 每个名字查 `PTC_LOADABLE_TOOLS` 成员，非法即抛 `alwaysLoaded contains unsupported API: <name>`。
+- 上游漂移自愈：装了 dsh-ops 时动态 `import` 它的 `capabilities/registry.js` 与 `compat/alias.js`（`migrateRawNames`），把目标名对齐到当前可加载集合，被剔除的名字打一行 `DROP`（改名、或降级为 resident）。注册表不在则跳过自愈、不报错。
+- 幂等与写入纪律：已是目标值 → `SKIP` exit 0；只动 `alwaysLoaded` 这一行，其余键逐字保留；先改内存数组并自检，再备份（`launcher-backups/cordis.patch.yml.<profile>.pre-ops-al-<ts>`）→ 写 `.ops-al-tmp` → rename 原子替换 → 回读自检，失败回滚。保留原文件的 LF/CRLF 与结尾换行。
+- 结构守卫（都不写盘）：`dsh-ops` 条目缺失或无 `ops-ptc` 段 → `SKIP` exit 0（不是本 profile 的事）；`ops-ptc:` 写成内联映射 → exit 1 拒绝；对齐后清单为空 → exit 1 拒绝。
+- 逃生舱：`DSH_OPS_ALWAYS_LOADED=off`（整钩子跳过，自己手写清单）、`DSH_OPS_ALWAYS_LOADED=a,b`（覆盖清单）、`DSH_OPS_KEEP=1`（未知名字只告警不剔除）、`DSH_PROFILE`、`DSH_CORDIS_PATCH`、`DSH_OPS_LIB`（注册表目录，测试用）、`DSH_BACKUP_DIR`（备份目录，测试用）。
+- 自检 14/14（2026-11-30）：live `--check` SKIP 且文件不动 / 缺键先 `--check`=1 再补回、结果与手写版**逐字节相同** / 重复跑 SKIP / 错值修回 / 块状列表归一到内联 / 无 `batchingGuidance` 锚点时插到段尾且只 +1 行 / 条目缺失与段缺失均 SKIP / 未知名 `DROP` / `off` 生效 / 内联段拒绝 / CRLF 保留。
+- 生效：`patchReload: live` 会重载该行；`ops_*` 常驻工具面要**新一轮**才可见（mcp-opt 会话看不到，属正常）。
+- 复验：`node %USERPROFILE%\.dsh\patch-ops-always-loaded.mts --check` → `SKIP  [ops-al] alwaysLoaded 已是目标值（7 项）`。回滚：把备份 copy 回原路径，或 `setx DSH_OPS_ALWAYS_LOADED off`（只是不再补，不回滚已有改动）。
+
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。
 
 | 阶段 | 改前 | 改后 | 做法 |
 |---|---|---|---|
-| 补丁钩子 | 647ms（8 次 node 顺序冷启） | **189ms**（1 个 runner：install-heal 先单独跑，其余 7 个并行） | `hooks/run-hooks.mts` + 启动器一处调用 |
+| 补丁钩子 | 647ms（8 次 node 顺序冷启） | **189ms**（1 个 runner：install-heal 先单独跑，其余 7 个并行；2026-11-30 起为 8 个） | `hooks/run-hooks.mts` + 启动器一处调用 |
 | dsh 启动 | **9.01s** 中位数（`bash -lc 'dsh …'`） | **7.09s** 中位数（`node …/dsh/lib/bin.js`） | `launcher/dsh-web-boot.mts` 直连 node，找不到入口才回退 bash |
 | iot seam 解析 | 404ms | ~1ms | 第 9 条钩子 |
 | 重复启动 | 每次都 7–9s | **~0.9s** | `launcher/dsh-web-fastopen.mts` + `last-url.txt` |
