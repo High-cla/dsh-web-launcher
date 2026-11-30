@@ -16,7 +16,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 > npm 是原生 Windows 程序：`--pack-destination` 必须给 `C:/...` 形式，给 MSYS 的 `/tmp/...` 会以 `C:\tmp\...` 解析并以 ENOENT 失败。
 
-## 保留（8 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
+## 保留（9 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
@@ -27,6 +27,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-subprocess-terminal-pid.mts` | ① node-pty 构造期 `pid=0` → `terminal_close` 报 `surviving pid: 0`；② 打包 conpty.dll 宿主不执行命令 | `dsh-subprocess-local/lib/index.js` | 均未修 |
 | `patch-live-compact-gate.mts` | `gate.js` 的 `PRESET_IDS` 缺 `mcp-opt`，默认 preset 的压缩接管失效 | `profiles/web/node_modules/dsh-live-compact/gate.js` | 未修 |
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
+| `patch-ptc-preset-win-bash.mts` | ops-ptc 预设片段在 win32 上 `disabled` 掉官方 `tool-bash`，该会话只剩 pwsh；换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell` 执行器 | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
@@ -157,6 +158,20 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 自检三道：结构断言（`npm root -g` 只剩 helper 里一处）+ 真 `import()` + 连调两次计时；任一失败 `copyFileSync(backup, TARGET)` 回滚。实测输出 `PATCH {"firstMs":1,"secondMs":0,"roots":14,...}`。
 - 逃生舱：`IOT_SEAMS_PATCH=off`；`IOT_SEAMS_FILE=<path>` 指向别的副本。上游把 signature / execSync 块 / `node:path` import 改形时，钩子**跳过并说明原因**，不硬改。
 
+### 10. patch-ptc-preset-win-bash.mts（2026-11-30 新增：ops-ptc 预设恢复 bash）
+
+- 硬约束（决定「改哪儿」）：`<profile>/node_modules/dsh-ops/presets/ops-ptc.patch.yml` 头部自称 generated，是 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` 的生成副本、只改身份（`docs/PROVENANCE.md`），由未随包发布的 `scripts/sync-preset-ops-ptc.mjs` 重新生成。`dsh-ops/lib/presets/ops-ptc/register.js:35` 用 `FRAGMENT_FILE` 直读该片段，`:363` 调宿主 `loadOverlayPatches` 后原样 `agentPresets.register(definition)`（`:340` 只校验 `plugins` 非空），不重写任何行 —— 所以**改片段=改工具面**，且不需要碰上游宿主预设。
+- 症状：上游片段把 `tool-bash` 写成 `disabled: !!js process.platform === 'win32'`（`tool-pwsh` 反过来），于是 ops-ptc 会话在 Windows 上拿到的是 pwsh 而不是官方 `bash` 工具。
+- 本机真实状态（2026-11-30 实测，别按「bash 完全没了」传话）：`dsh-ops` 自己在 win32 上会发布 **`ops_bash`**（`lib/presets/builtin.js:46` 的 `shell: enabled && plan.shell && config.bash && process.platform === 'win32'`；`ladder --json` 报 `bash.available=true, source=bundled`，执行器是包内 `runtime/win32-x64/niubash/niu.exe`，完整 Nuibash v1.5.0 payload），并且 `hidePwsh` 默认 true 时它会把官方 pwsh 替换掉（`consumer/replacements.js` 的 `SHELL_OFFICIAL_NAMES = ['pwsh','pwsh_persistent']`，**不含 bash**，所以补回来的官方 bash 不会被 OPS 隐藏）。也就是说：缺的是**官方 `bash` 工具**（in-process、与 `mcp-opt` 会话同一套 gitbash 沙箱语义），不是「没有任何 bash 能力」。
+- 做法：删掉那三行官方 `tool-bash` 行，换成带 `isolate.shell: true` 的 `cordis:group`：组内 `bash-sandbox = dsh-gitbash-shell/shell`（`timeoutMs: 60000`、`bashPath: ''` 即 AUTO）+ `tool-bash = @deepseek-ai/dsh-tool-bash`；`tool-pwsh` 的 `!!js` 表达式改成静态 `disabled: true`。与 `@local/dsh-mcp-opt-preset/cordis.patch.yml:24-45` 的写法一致（那是本机已在跑、已被验证的形态）。
+- 为什么必须用组：`tool-bash` 解析的是 cordis 的 `shell` 服务；宿主平面挂的是 `@deepseek-ai/dsh-bash-sandbox`，只有把 provider 放进 `isolate.shell` 的组里，组内 `tool-bash` 才解析到 `dsh-gitbash-shell/shell`。
+- 前置条件（钩子 fail-closed）：`profiles/web/node_modules/dsh-gitbash-shell` 必须在位且 `package.json.exports['./shell']` 存在；否则整预设挂载失败，钩子宁可不改。
+- 校验方式（钩子内建，`--check` 可单独跑）：用**宿主自己的解析器**读片段（`createRequire(profile/package.json).resolve('@deepseek-ai/dsh-app-boot')` → `loadOverlayPatches`），断言 `bash-shell` 是 `cordis:group` + `isolate.shell` + 组内 2 行且 provider 指向 `dsh-gitbash-shell/shell` + 顶层不再有官方 `tool-bash` + `tool-pwsh.disabled === true`（loader 把 `!!js` 保留成 `{__jsExpr:'…'}`，所以静态 true 可直接断言）。解析器加载失败时只告警、不阻断（仍然改写与备份）。
+- 写入纪律：先写 `.tmp-<pid>` 解析一遍，通过才 `copyFileSync` 备份（`%USERPROFILE%\.dsh\launcher-backups\ops-ptc.patch.yml.pre-win-bash-<ts>`）+ 同目录 rename 原子替换 + 回读自检，失败即回滚。片段是 LF，钩子保持 LF。
+- 幂等：已含 `- id: bash-shell` 且含 `'dsh-gitbash-shell/shell'` → `SKIP`（exit 0）；`dsh-ops` 升级把片段刷回原样后，下次启动自动重打。
+- 逃生舱：`DSH_PTC_BASH=off`（不动文件）、`DSH_PTC_PRESET=<path>`、`DSH_PROFILE=<name>`、`--check`（只检查，未打补丁时 exit 1 并列出缺口）。
+- 生效条件：片段在插件挂载时读取 → **需重启 DSH**；只影响使用 `ops-ptc` 预设的会话（当前 `selectedDefault: mcp-opt`，不动 mcp-opt 那条已经正确的组）。
+- 复验：`node %USERPROFILE%\.dsh\patch-ptc-preset-win-bash.mts --check` → `OK     ops-ptc 已是「Windows 有 bash」形态`；手动看片段 `grep -n 'bash-shell\|dsh-gitbash-shell/shell'`。回滚：`copy` 备份回原路径，或 `setx DSH_PTC_BASH off`（后者只是不再补，不回滚已有改动）。
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。
