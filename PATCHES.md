@@ -27,7 +27,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-subprocess-terminal-pid.mts` | ① node-pty 构造期 `pid=0` → `terminal_close` 报 `surviving pid: 0`；② 打包 conpty.dll 宿主不执行命令 | `dsh-subprocess-local/lib/index.js` | 均未修 |
 | `patch-live-compact-gate.mts` | `gate.js` 的 `PRESET_IDS` 缺 `mcp-opt`，默认 preset 的压缩接管失效 | `profiles/web/node_modules/dsh-live-compact/gate.js` | 未修 |
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
-| `patch-ptc-preset.mts` | ops-ptc 预设片段三处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph` | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
+| `patch-ptc-preset.mts` | ops-ptc 预设片段四处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph`；④ 启用 `workflow-ptc`（Ralph 的 `workflowEngine` 提供者，`tool-workflow` 仍 disabled） | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
@@ -158,7 +158,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 自检三道：结构断言（`npm root -g` 只剩 helper 里一处）+ 真 `import()` + 连调两次计时；任一失败 `copyFileSync(backup, TARGET)` 回滚。实测输出 `PATCH {"firstMs":1,"secondMs":0,"roots":14,...}`。
 - 逃生舱：`IOT_SEAMS_PATCH=off`；`IOT_SEAMS_FILE=<path>` 指向别的副本。上游把 signature / execSync 块 / `node:path` import 改形时，钩子**跳过并说明原因**，不硬改。
 
-### 10. patch-ptc-preset.mts（2026-11-30 新增：ops-ptc 预设本机化 —— bash / 压缩 / Ralph）
+### 10. patch-ptc-preset.mts（2026-11-30 新增：ops-ptc 预设本机化 —— bash / 压缩 / Ralph / workflowEngine）
 
 - 硬约束（决定「改哪儿」）：`<profile>/node_modules/dsh-ops/presets/ops-ptc.patch.yml` 头部自称 generated，是 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` 的生成副本、只改身份（`docs/PROVENANCE.md`），由未随包发布的 `scripts/sync-preset-ops-ptc.mjs` 重新生成。`dsh-ops/lib/presets/ops-ptc/register.js:35` 用 `FRAGMENT_FILE` 直读该片段，`:363` 调宿主 `loadOverlayPatches` 后原样 `agentPresets.register(definition)`（`:340` 只校验 `plugins` 非空），不重写任何行 —— 所以**改片段=改工具面**，且不需要碰上游宿主预设。
 - 症状：上游片段把 `tool-bash` 写成 `disabled: !!js process.platform === 'win32'`（`tool-pwsh` 反过来），于是 ops-ptc 会话在 Windows 上拿到的是 pwsh 而不是官方 `bash` 工具。
@@ -168,10 +168,10 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 前置条件（钩子 fail-closed）：`profiles/web/node_modules/dsh-gitbash-shell` 必须在位且 `package.json.exports['./shell']` 存在；否则整预设挂载失败，钩子宁可不改。
 - 校验方式（钩子内建，`--check` 可单独跑）：用**宿主自己的解析器**读片段（`createRequire(profile/package.json).resolve('@deepseek-ai/dsh-app-boot')` → `loadOverlayPatches`），断言 `bash-shell` 是 `cordis:group` + `isolate.shell` + 组内 2 行且 provider 指向 `dsh-gitbash-shell/shell` + 顶层不再有官方 `tool-bash` + `tool-pwsh.disabled === true`（loader 把 `!!js` 保留成 `{__jsExpr:'…'}`，所以静态 true 可直接断言）。解析器加载失败时只告警、不阻断（仍然改写与备份）。
 - 写入纪律：先写 `.tmp-<pid>` 解析一遍，通过才 `copyFileSync` 备份（`%USERPROFILE%\.dsh\launcher-backups\ops-ptc.patch.yml.pre-local-<ts>-<pid>`）+ 同目录 rename 原子替换 + 回读自检，失败即回滚。片段是 LF，钩子保持 LF。
-- 幂等 + 分项：`bash` 与 `align` 各自判定（`bashDone` / `alignDone`），只补缺的那部分，三项都在则 `SKIP`（exit 0）；`dsh-ops` 升级把片段刷回原样后，下次启动自动重打。
+- 幂等 + 分项：**逐项判定**（`bashDone` / `compactionDone` / `ralphDone` / `engineDone`），只补缺的那部分，全部在位则 `SKIP`（exit 0）；`dsh-ops` 升级把片段刷回原样后，下次启动自动重打。`DSH_PTC_ALIGN=off` 只跳过后三项，`bash` 仍补。
 - 逃生舱：`DSH_PTC_BASH=off`（整个钩子不动）、**`DSH_PTC_ALIGN=off`（只补 bash，跳过压缩/Ralph）**、`DSH_PTC_PRESET=<path>`、`DSH_PROFILE=<name>`、`--check`（只检查，未打补丁时 exit 1 并列出缺口）。
 - 生效条件：片段在插件挂载时读取 → **需重启 DSH**；只影响使用 `ops-ptc` 预设的会话（当前 `selectedDefault: mcp-opt`，不动 mcp-opt 那条已经正确的组）。
-- 复验：`node %USERPROFILE%\.dsh\patch-ptc-preset.mts --check` → `OK     ops-ptc 已是本机形态（bash 组 + 压缩交棒 + Ralph）`；手动看片段 `grep -n 'bash-shell\|dsh-gitbash-shell/shell\|tool-ralph\|auto: false'`。回滚：把备份 copy 回原路径，或 `setx DSH_PTC_BASH off`（后者只是不再补，不回滚已有改动）。
+- 复验：`node %USERPROFILE%\.dsh\patch-ptc-preset.mts --check` → `OK     ops-ptc 已是本机形态（bash 组 + 压缩交棒 + Ralph）`；手动看片段 `grep -n 'bash-shell\|dsh-gitbash-shell/shell\|tool-ralph\|auto: false\|id: workflow-ptc'`（`workflow-ptc` 行下面**不应**再有 `disabled: true`）。回滚：把备份 copy 回原路径，或 `setx DSH_PTC_BASH off`（后者只是不再补，不回滚已有改动）。
 
 #### P1a 压缩交棒（2026-11-30）
 
@@ -184,7 +184,16 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 - 现状：`delegation` 组把 `workflow-ptc` 与 `tool-workflow` 都 `disabled: true`，且没有 `tool-ralph`，所以 ops-ptc 会话既没有 workflow 也没有 fresh-agent 循环。
 - 做法：在 `tool-workflow` 行之后插 `tool-ralph`（`@deepseek-ai/dsh-tool-ralph`，`subagentProvider: spawn`、`maxRounds: 64`）—— 与 mcp-opt 的 `:173-177` 同值。上游该插件默认 `maxRounds: 256`，显式 64 是刻意收紧（一次 Ralph 跑 256 轮代价不可控）。
-- 不动的部分：`workflow-ptc` / `tool-workflow` 保持上游的 `disabled: true`（OPS 预设刻意的工具面，不属于本次请求）。
+- 不动的部分：`tool-workflow` 保持上游的 `disabled: true` —— 模型可见的 workflow 工具不在本次请求内。
+
+#### P1c workflowEngine（2026-11-30 修；原判断已被实测推翻）
+
+- 症状（用户实测）：ops-ptc 预设加载失败，`tool-ralph (@deepseek-ai/dsh-tool-ralph): waiting for workflowEngine`，整组挂不上。
+- 根因：`dsh-tool-ralph/lib/index.js:11-13` 的 `inject = ['tools','workflowEngine','subagents','systemPrompt']`；`workflowEngine` 的提供者是 **`workflow-ptc`**（`PtCWorkflowEngine = class extends WorkflowEngine`，而 `dsh-workflow/lib/index.js:61` 的 `super(ctx, 'workflowEngine')` 才是注册点），上游又把 `workflow-ptc` 设成 `disabled: true`。`delegation` 组带 `isolate: { workflowEngine: true }`（片段 `:111-112`），隔离槽的 provider 必须在该组内 —— 组内唯一的 provider 被禁用，于是 Ralph 永远等不到。
+- 做法：把 `workflow-ptc` 行的 `disabled: true` 删掉（保留 `config: { provider: spawn }`），`tool-workflow` 仍 disabled。这样只多一个服务、不多一个模型可见工具 —— 与 mcp-opt `:167-170`（`workflow-ptc` 启用、`tool-workflow` 启用）的引擎侧形态一致。
+- 负向对照（证明断言有效）：修前 `--check` → `[需修] workflow-ptc 仍 disabled（Ralph 等不到 workflowEngine）` exit 1；修后 `OK … exit 0`。廉价检查里同样加了这条负向正则（`ENGINE_ROW_RE` 命中即报警），正常启动不必付完整解析代价。
+- 结构断言（随 `--check` 一起）：`delegation` 组内存在 `workflow-ptc` 且 `disabled !== true`；`tool-workflow` 若存在必须 `disabled === true`。
+- 教训：加一个 inject 外部服务的工具，必须同时确认「提供者在本 isolate 组内且已启用」；上游预设里 disabled 的行不是文档而是**契约**，改工具面时要连带检查服务依赖。
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。

@@ -9,7 +9,11 @@
 //               + dsh-gitbash-shell/shell 执行器；tool-pwsh 改静态 disabled。
 //   2) 压缩  —— compaction-basic 显式 auto:false + thresholdRatio:0.85，自动压缩交给 profile 里的
 //               dsh-live-compact / billion-context（与 @local/dsh-mcp-opt-preset 同一取值）。
-//   3) Ralph —— delegation 组内 tool-workflow 之后加 tool-ralph（subagentProvider: spawn, maxRounds: 64）。
+//   3) Ralph —— delegation 组内 tool-workflow 之后加 tool-ralph（subagentProvider: spawn, maxRounds: 64），
+//      并把上游 disabled 的 workflow-ptc 打开：Ralph 的 inject 含 workflowEngine（dsh-tool-ralph/lib/index.js:11-13），
+//      提供者就是同组的 workflow-ptc（PtCWorkflowEngine extends WorkflowEngine，dsh-workflow/lib/index.js:61 注册
+//      "workflowEngine"）。只开引擎、不开 tool-workflow —— 模型可见的 workflow 工具不需要。
+//      不这么做的实测症状：ops-ptc 加载失败，tool-ralph ... waiting for workflowEngine（2026-11-30）。
 //
 // 为什么 bash 必须用组 + isolate.shell: tool-bash 解析的是 cordis 的 shell 服务；宿主平面挂的是
 // @deepseek-ai/dsh-bash-sandbox，只有把 provider 放进 isolate.shell 的组里，组内 tool-bash 才解析到它。
@@ -72,6 +76,9 @@ const RALPH_ROW = [
   "                  subagentProvider: spawn",
   "                  maxRounds: 64",
 ].join("\n") + "\n"
+
+// P1c：delegation 组里被上游 disabled 的 workflow-ptc 行（Ralph 的 workflowEngine 提供者）。
+const ENGINE_ROW_RE = /^( {14}- id: workflow-ptc\n {16}name: '@deepseek-ai\/dsh-workflow-ptc'\n) {16}disabled: true\n/m
 
 function fail(message) {
   console.log('FAIL   ' + message)
@@ -147,6 +154,11 @@ async function problemsOf(file) {
       if (ralph.config?.subagentProvider !== 'spawn') issues.push('tool-ralph.subagentProvider 应为 spawn')
       if (ralph.config?.maxRounds !== 64) issues.push('tool-ralph.maxRounds 应为 64')
     }
+    const engine = Array.isArray(delegation?.config) ? delegation.config.find((row) => row.id === 'workflow-ptc') : undefined
+    if (!engine) issues.push('delegation 组里缺 workflow-ptc')
+    else if (engine.disabled === true) issues.push('workflow-ptc 仍 disabled（Ralph 等不到 workflowEngine）')
+    const workflowTool = Array.isArray(delegation?.config) ? delegation.config.find((row) => row.id === 'tool-workflow') : undefined
+    if (workflowTool && workflowTool.disabled !== true) issues.push('tool-workflow 应为 disabled（只放引擎不放工具）')
   }
   return issues
 }
@@ -164,6 +176,7 @@ function cheapIssues(text) {
   if (ALIGN) {
     if (!/^ {18}auto: false\n/m.test(text)) issues.push('缺 auto: false')
     if (!/^ {14}- id: tool-ralph\n/m.test(text)) issues.push('缺 tool-ralph 行')
+    if (ENGINE_ROW_RE.test(text)) issues.push('workflow-ptc 仍被 disabled（Ralph 会等不到 workflowEngine）')
   }
   return issues
 }
@@ -194,10 +207,15 @@ try {
 
 const original = readFileSync(TARGET, 'utf8')
 const bashDone = original.includes("- id: bash-shell") && original.includes("'dsh-gitbash-shell/shell'")
-const alignDone = original.includes('- id: tool-ralph') && /^ {18}auto: false$/m.test(original)
-// 分项判定：bash 与 align 各自可能已打过（例如先用 ALIGN=off 只补了 bash），只补缺的那部分。
+const compactionDone = /^ {18}auto: false$/m.test(original)
+const ralphDone = original.includes('- id: tool-ralph')
+const engineDone = !ENGINE_ROW_RE.test(original)
+// 分项判定：逐项可能已打过（例如先用 ALIGN=off 只补了 bash，或上一版只补了压缩/Ralph），只补缺的那部分。
 const needBash = !bashDone
-const needAlign = ALIGN && !alignDone
+const needCompaction = ALIGN && !compactionDone
+const needRalph = ALIGN && !ralphDone
+const needEngine = ALIGN && !engineDone
+const needAlign = needCompaction || needRalph || needEngine
 
 if (CHECK) {
   const issues = await problemsOf(TARGET)
@@ -230,11 +248,17 @@ if (needBash) {
   patched = patched.replace(BASH_ROW_RE, () => BASH_GROUP)
   patched = patched.replace(PWSH_DISABLED_RE, (_m, head) => head + '            disabled: true\n')
 }
-if (needAlign) {
+if (needCompaction) {
   if (countMatches(patched, COMPACTION_ROW_RE) !== 1) fail('compaction-basic 行不唯一，跳过压缩配置（上游变了？）')
-  if (countMatches(patched, WORKFLOW_ROW_RE) !== 1) fail('tool-workflow 行不唯一，跳过 Ralph（上游变了？）')
   patched = patched.replace(COMPACTION_ROW_RE, (_m, head) => head + COMPACTION_CFG)
+}
+if (needRalph) {
+  if (countMatches(patched, WORKFLOW_ROW_RE) !== 1) fail('tool-workflow 行不唯一，跳过 Ralph（上游变了？）')
   patched = patched.replace(WORKFLOW_ROW_RE, (_m, head) => head + RALPH_ROW)
+}
+if (needEngine) {
+  if (countMatches(patched, ENGINE_ROW_RE) !== 1) fail('workflow-ptc disabled 行不唯一，无法安全启用（上游变了？）')
+  patched = patched.replace(ENGINE_ROW_RE, (_m, head) => head)
 }
 
 // 先写临时文件解析一遍：解析不过就绝不碰真文件。
@@ -261,6 +285,6 @@ if (after.length > 0) {
   copyFileSync(backup, TARGET)
   fail('回读自检失败，已回滚: ' + after.join('; '))
 }
-const done = [needBash ? 'bash 组（gitbash 执行器）' : null, needAlign ? 'compaction auto:false' : null, needAlign ? 'tool-ralph' : null].filter(Boolean)
+const done = [needBash ? 'bash 组（gitbash 执行器）' : null, needCompaction ? 'compaction auto:false' : null, needRalph ? 'tool-ralph' : null, needEngine ? 'workflow-ptc 引擎（Ralph 依赖）' : null].filter(Boolean)
 console.log('PATCH  ops-ptc: ' + done.join(' + '))
 console.log('       backup: ' + backup)
