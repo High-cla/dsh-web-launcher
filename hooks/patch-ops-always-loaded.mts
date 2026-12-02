@@ -14,6 +14,9 @@
  *   （同文件 :31-32 对 alwaysLoaded 每个名字做 PTC_LOADABLE_TOOLS 成员校验）。
  *
  * 幂等：已是目标值 → SKIP exit 0。只有 alwaysLoaded 这一行会被改动（其余键逐字保留）。
+ *   格式容忍（2026-12-02）：键被引号包裹、缩进与兄弟项不同、同一段里出现两个 alwaysLoaded
+ *   （内联 + 块状并存）都要识别；重复键合并回一处，否则 dsh 的 yaml 解析器报
+ *   "Map keys must be unique at line N" 直接拒绝装载。
  *   改前备份到 launcher-backups/，写临时文件后 rename 原子替换，写完回读自检，失败回滚。
  *
  * 上游漂移自愈：若 profile 里装了 dsh-ops，就动态读它的 capabilities/registry.js 与
@@ -148,16 +151,17 @@ function inspect(lines) {
     childIndent = indentOf(lines[i])
     break
   }
-  let anchorIdx = -1
-  const anchorRe = new RegExp('^' + childIndent + 'alwaysLoaded\\s*:')
+  // 容忍 YAML 等价写法：键可被引号包裹、缩进可比兄弟项更深；收全部命中以便发现重复键
+  const anchorRe = /^(\s*)['"]?alwaysLoaded['"]?\s*:/
+  const anchors = []
   for (let i = modeIdx + 1; i < modeEnd; i += 1) {
-    if (anchorRe.test(lines[i])) {
-      anchorIdx = i
-      break
-    }
+    const m = anchorRe.exec(lines[i])
+    if (m !== null && m[1].length > modeIndent.length) anchors.push(i)
   }
+  const anchorIdx = anchors.length === 0 ? -1 : anchors[0]
+  if (anchorIdx >= 0) childIndent = indentOf(lines[anchorIdx])
   const names = anchorIdx < 0 ? null : collectNames(lines, anchorIdx, childIndent, modeEnd)
-  return { entry: true, mode: true, modeIdx, modeTail, modeEnd, childIndent, anchorIdx, names }
+  return { entry: true, mode: true, modeIdx, modeTail, modeEnd, childIndent, anchorIdx, anchors, names }
 }
 
 function sameNames(a, b) {
@@ -217,7 +221,8 @@ if (target.length !== wanted.length) {
   console.log('      [ops-al] 目标清单 ' + wanted.length + ' 项 -> 对齐后 ' + target.length + ' 项: ' + target.join(', '))
 }
 
-if (sameNames(state.names, target)) {
+const dupCount = state.anchors === undefined ? 0 : state.anchors.length
+if (sameNames(state.names, target) && dupCount <= 1) {
   console.log('SKIP  [ops-al] alwaysLoaded 已是目标值（' + target.length + ' 项）-> ' + FILE)
   process.exit(0)
 }
@@ -226,12 +231,27 @@ if (CHECK) {
   console.error('NEED  [ops-al] alwaysLoaded 需收敛到 ' + target.length + ' 项 -> ' + FILE)
   console.error('      current: ' + (state.names === null ? '<absent>' : JSON.stringify(state.names)))
   console.error('      target : ' + JSON.stringify(target))
+  if (dupCount > 1) console.error('      duplicate: ' + dupCount + ' 个 alwaysLoaded 键（line ' + state.anchors.map((i) => i + 1).join(', ') + '）')
   process.exit(1)
 }
 
 const next = lines.slice()
 const newLine = state.childIndent + 'alwaysLoaded: [' + target.map((n) => '"' + n + '"').join(', ') + ']'
 const changes = []
+// 重复键（连同其块状子项）从后往前整段删除，只留第一处并写回规范内联形式
+for (let k = dupCount - 1; k >= 1; k -= 1) {
+  const idx = state.anchors[k]
+  const ownIndent = indentOf(next[idx])
+  let stop = idx + 1
+  while (stop < state.modeEnd) {
+    const line = next[stop]
+    if (line.trim() === '') break
+    if (indentOf(line).length <= ownIndent.length) break
+    stop += 1
+  }
+  next.splice(idx, stop - idx)
+  changes.push('删除重复 alwaysLoaded（原 line ' + (idx + 1) + '）')
+}
 if (state.anchorIdx >= 0) {
   const inlineVal = /^[^:]+:\s*(.*)$/.exec(next[state.anchorIdx])[1].trim()
   let end = state.anchorIdx + 1
@@ -259,7 +279,7 @@ if (state.anchorIdx >= 0) {
 }
 
 const after = inspect(next)
-if (!(after.entry && after.mode && sameNames(after.names, target))) {
+if (!(after.entry && after.mode && after.anchors.length === 1 && sameNames(after.names, target))) {
   die('改写后的内存结果未通过自检，拒绝写盘（anchor=' + state.anchorIdx + ' childIndent=' + JSON.stringify(state.childIndent) + '）')
 }
 
@@ -272,7 +292,7 @@ writeFileSync(tmp, next.join(eol) + (trailing ? eol : ''), 'utf8')
 renameSync(tmp, FILE)
 
 const verify = inspect(split(readFileSync(FILE, 'utf8')).lines)
-if (!(verify.entry && verify.mode && sameNames(verify.names, target))) {
+if (!(verify.entry && verify.mode && verify.anchors.length === 1 && sameNames(verify.names, target))) {
   copyFileSync(backup, FILE)
   die('post-write self-check failed, restored from ' + backup)
 }

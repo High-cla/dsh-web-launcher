@@ -208,6 +208,15 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 生效：`patchReload: live` 会重载该行；`ops_*` 常驻工具面要**新一轮**才可见（mcp-opt 会话看不到，属正常）。
 - 复验：`node %USERPROFILE%\.dsh\patch-ops-always-loaded.mts --check` → `SKIP  [ops-al] alwaysLoaded 已是目标值（7 项）`。回滚：把备份 copy 回原路径，或 `setx DSH_OPS_ALWAYS_LOADED off`（只是不再补，不回滚已有改动）。
 
+#### 2026-12-02 补：格式容忍 + 重复键合并（症状：加载期 `Map keys must be unique`）
+
+- 症状：`ops-ptc.alwaysLoaded` 被写成 `"alwaysLoaded": [...]`（引号键）或缩进与兄弟项不同时，钩子定位不到旧键 → 追加第二行 → 同一映射里出现两个 `alwaysLoaded`；dsh 的 yaml 解析器直接拒绝装载：`Map keys must be unique at line N, column M`。注意 `yq` 不报此错（实测 exit 0），只看 yq 会误判「文件没问题」。
+- 根因：旧 `inspect()` 用 `'^' + childIndent + 'alwaysLoaded\s*:'` 精确匹配缩进、且不认引号键，命中第一个就返回；写后自检同样只看第一处，于是重复键能通过自检落盘。
+- 做法：锚点正则改为 `/^(\s*)['"]?alwaysLoaded['"]?\s*:/`，接受任意比 `ops-ptc:` 更深的缩进，收集**全部**命中到 `anchors`；`anchors.length > 1` 时把后续每个键连同其块状子项整段删除（从后往前 splice），只留第一处并写回规范内联形式；`--check` 遇重复也返回 NEED(1)；「写前内存自检」与「写后回读自检」都追加 `anchors.length === 1`。
+- 证据：夹具四变体 `A-block` / `B-quoted` / `C-dup` / `E-blankline`，修前 B、C 被解析器拒绝（`Map keys must be unique at line 6, column 7`），修后四个全 `PARSE_OK` 且 `alwaysLoaded` 各 1 处；`tools/test-ops-always-loaded.mts` 18/18（新增 T13 引号键、T14 已双写合并、T15 引号键+错值修复）。
+- 复验：`node %USERPROFILE%\.dsh\patch-ops-always-loaded.mts --check` → SKIP；`node tools\test-ops-always-loaded.mts` → 18 pass / 0 fail；`dsh --profile web --dump-config` → compose=0；`run-hooks.mts` → 10/10 ok。
+- 失效判据：钩子又写出第二个 `alwaysLoaded`，或 `--check` 对含重复键的 profile 返回 SKIP。
+
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。

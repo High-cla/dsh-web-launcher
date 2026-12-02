@@ -11,8 +11,9 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 |---|---|---|
 | `launcher/DSH-Web-Launcher.cmd` | 启动器：更新检查 → 跑补丁钩子 → 启动 DSH Web | `%USERPROFILE%\Desktop\` |
 | `launcher/dsh-web-boot.mts` | 引导器：`dsh --profile web --no-open`，抓取带 token 的登录 URL 再开浏览器 | `%USERPROFILE%\.dsh\` |
-| `hooks/*.mts` | 9 个启动期补丁 + `run-hooks.mts` 并行入口（全部幂等，`npm install -g` 覆盖后自动重打） | `%USERPROFILE%\.dsh\` |
+| `hooks/*.mts` | 10 个启动期补丁 + `run-hooks.mts` 并行入口（全部幂等，`npm install -g` 覆盖后自动重打） | `%USERPROFILE%\.dsh\` |
 | `tools/verify-launcher-channel.mts` | 干跑验证：沙箱副本 + 副作用替换，验证启动器三个分支 | `%USERPROFILE%\.dsh\` |
+| `tools/test-install-heal.mts` / `tools/test-ops-always-loaded.mts` | 钩子分支矩阵（stub npm / 临时副本），不联网、不动真树 | `%USERPROFILE%\.dsh\` |
 | `retired/*.mts` | 已停止调用的脚本（保留供回归复用，不部署）；运行位置的副本已移入 `%USERPROFILE%\.dsh\launcher-backups\retired\` | — |
 | `PATCHES.md` | 补丁台账：每条修什么、证据、复验命令、失效判据 | — |
 
@@ -22,7 +23,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 1. 读 `DSH_CHANNEL`（当前 `next`），用 `npm view` 取版本，与标记文件 `%USERPROFILE%\.dsh-web-version`（内容 `"<通道> <版本>"`）比对；不一致才 `npm install -g @deepseek-ai/dsh@<版本>` 并回写标记。
    - npm cache 不可写时探测并退回 `%LOCALAPPDATA%\dsh-npm-cache`（探测失败只是跳过更新，不阻塞启动）。
    - 标记带通道名：换通道即使版本串相同也会重新评估（版本可能跨通道回退）。
-2. `node run-hooks.mts` 一次跑完 9 个补丁钩子（实测 **647ms → 约 200ms**）：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁），其余 8 个并行。全部幂等，任一失败只告警、不阻塞启动。
+2. `node run-hooks.mts` 一次跑完 10 个补丁钩子（实测 **647ms → 约 200ms**，2026-11-30 起 10/10 用时 261ms）：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁），其余 9 个并行。全部幂等，任一失败只告警、不阻塞启动。
    - `install-heal` 现在是**离线优先**：全局树缺包时先 `--offline --dry-run` 判定缓存够不够（约 7.5s，不写盘），够就纯缓存重装（实测 672 包 27s，不发网络请求），不够或没修好才回退在线 `--force`。断网也能自修。
    - `patch-ptc-preset` 把 `ops-ptc` 预设片段本机化（三处）：Windows 上补回官方 `bash`（`isolate.shell` 组 + `dsh-gitbash-shell/shell`，否则该预设只有 pwsh）、`compaction-basic` 显式 `auto: false` 交棒 live-compact/bili（配套：`patch-live-compact-gate` 的 `PRESET_IDS` 已加 `ops-ptc`）、delegation 组补 `tool-ralph`（`maxRounds: 64`）。`DSH_PTC_ALIGN=off` 可只补 bash。
    - 另有一项 bili 降噪设置**不在钩子里**：`if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"`（写在启动器里）。环境变量必须进 dsh 进程，而钩子是子进程、改不了父进程 env；`~/.dsh/.env` 也不被 dsh 读取（见 [PATCHES.md](PATCHES.md) 第 8 条）。
@@ -41,6 +42,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 ```bash
 node tools\verify-launcher-channel.mts        # 启动器干跑，1.2s，无网络、无真实安装/启动 —— 10 项
 node tools\test-install-heal.mts              # 自愈钩子分支矩阵，数秒，stub npm —— 8 项
+node tools\test-ops-always-loaded.mts         # alwaysLoaded 钩子分支矩阵，临时副本 —— 18 项
 ```
 
 验证器把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**10 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用、**启动器纯 ASCII**、**无碎片命令执行**（`is not recognized`）。

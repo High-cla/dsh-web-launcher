@@ -1,4 +1,4 @@
-// test-ops-always-loaded.mts — patch-ops-always-loaded.mts 的自检矩阵（14 项，2026-11-30）。
+// test-ops-always-loaded.mts — patch-ops-always-loaded.mts 的自检矩阵（18 项，2026-11-30 建 / 2026-12-02 扩）。
 // 每个用例都在临时副本上跑真实钩子进程，断言退出码 + 文件字节级结果；不碰真实 profile 的写入路径
 // （T2 只验证「已是目标值时连字节都不动」）。备份目录也改到临时区，避免污染 launcher-backups。
 //
@@ -115,5 +115,25 @@ const t12 = run(t12file, [])
 const t12text = readFileSync(t12file, 'utf8')
 check('T12 CRLF preserved', t12.code === 0 && t12text === live.replace(/\n/g, '\r\n'), t12.out.trim())
 
+// T13 quoted key form -> recognized in place (no duplicate key)
+const keyLine = (live.match(KEY_RE) ?? [''])[0]
+const quotedKeyLine = keyLine.replace('alwaysLoaded:', '"alwaysLoaded":')
+const t13file = write('quoted-key.yml', live.replace(KEY_RE, quotedKeyLine))
+const t13 = run(t13file, [])
+const t13text = readFileSync(t13file, 'utf8')
+check('T13 quoted key recognized (no dup)', t13.code === 0 && t13text.split('alwaysLoaded').length === 2, t13.out.trim())
+
+// T14 pre-existing duplicate (inline + block) -> merged back to one key
+const t14dup = live.replace(KEY_RE, keyLine + '\n      alwaysLoaded:\n        - glob\n        - diff')
+const t14file = write('dup-key.yml', t14dup)
+const t14c = run(t14file, ['--check'])
+check('T14a duplicate --check NEED 1', t14c.code === 1 && t14c.out.includes('NEED'), t14c.out.trim())
+const t14 = run(t14file, [])
+check('T14b duplicate merged to live', t14.code === 0 && readFileSync(t14file, 'utf8') === live, t14.out.trim())
+
+// T15 quoted key + wrong value -> repaired in place
+const t15file = write('quoted-wrong.yml', live.replace(KEY_RE, quotedKeyLine.replace(/\[.*\]/, '["grep"]')))
+const t15 = run(t15file, [])
+check('T15 quoted wrong value repaired', t15.code === 0 && readFileSync(t15file, 'utf8') === live, t15.out.trim())
 console.log('---- ' + pass + ' pass / ' + fail + ' fail')
 process.exit(fail === 0 ? 0 : 1)
