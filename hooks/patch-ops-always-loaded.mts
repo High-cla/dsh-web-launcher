@@ -33,6 +33,7 @@
  *   DSH_OPS_LIB                覆盖 dsh-ops 的 lib 目录（测试用；默认取 profile 的 node_modules）
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -161,7 +162,17 @@ function inspect(lines) {
   const anchorIdx = anchors.length === 0 ? -1 : anchors[0]
   if (anchorIdx >= 0) childIndent = indentOf(lines[anchorIdx])
   const names = anchorIdx < 0 ? null : collectNames(lines, anchorIdx, childIndent, modeEnd)
-  return { entry: true, mode: true, modeIdx, modeTail, modeEnd, childIndent, anchorIdx, anchors, names }
+  // bodyLines：键行之后比它更深缩进的非空行数（`- x` 列表、跨行 `[ … ]`、或值内联后的孤儿块）
+  let bodyLines = 0
+  if (anchorIdx >= 0) {
+    for (let i = anchorIdx + 1; i < modeEnd; i += 1) {
+      const line = lines[i]
+      if (line.trim() === '') continue
+      if (indentOf(line).length <= childIndent.length) break
+      bodyLines += 1
+    }
+  }
+  return { entry: true, mode: true, modeIdx, modeTail, modeEnd, childIndent, anchorIdx, anchors, names, bodyLines }
 }
 
 function sameNames(a, b) {
@@ -201,6 +212,27 @@ async function alignNames(names) {
   return kept
 }
 
+// dsh 装载用的是它自带的 yaml 包，只有它能代表「dsh 到底能不能装载」；
+// yq 容忍重复键与部分非法缩进，不能当判据（2026-12-02 教训）。解析器拿不到时降级为不校验。
+const yamlError = (() => {
+  let lib = null
+  try {
+    lib = createRequire(join(HOME, '.dsh', 'profiles', PROFILE, 'package.json'))('yaml')
+  } catch (error) {
+    lib = null
+  }
+  if (lib === null) console.error('      WARN [ops-al] 找不到 dsh 自带的 yaml，跳过语法校验')
+  return (text) => {
+    if (lib === null) return null
+    try {
+      lib.parse(text)
+      return null
+    } catch (error) {
+      return String(error.message).split('\n')[0]
+    }
+  }
+})()
+
 const raw = readFileSync(FILE, 'utf8')
 const { eol, trailing, lines } = split(raw)
 const state = inspect(lines)
@@ -222,7 +254,10 @@ if (target.length !== wanted.length) {
 }
 
 const dupCount = state.anchors === undefined ? 0 : state.anchors.length
-if (sameNames(state.names, target) && dupCount <= 1) {
+const bodyLines = state.bodyLines === undefined ? 0 : state.bodyLines
+// bodyLines > 0 = 值用了跨行/块状写法（或值已内联却残留孤儿块）→ 必须收敛成规范单行内联，
+// 否则 dsh 装载期把内联值后面的块当成非法缩进（2026-12-04 事故）。
+if (sameNames(state.names, target) && dupCount <= 1 && bodyLines === 0) {
   console.log('SKIP  [ops-al] alwaysLoaded 已是目标值（' + target.length + ' 项）-> ' + FILE)
   process.exit(0)
 }
@@ -232,6 +267,7 @@ if (CHECK) {
   console.error('      current: ' + (state.names === null ? '<absent>' : JSON.stringify(state.names)))
   console.error('      target : ' + JSON.stringify(target))
   if (dupCount > 1) console.error('      duplicate: ' + dupCount + ' 个 alwaysLoaded 键（line ' + state.anchors.map((i) => i + 1).join(', ') + '）')
+  if (bodyLines > 0) console.error('      body: 键后有 ' + bodyLines + ' 行块体/续行，将合并为单行内联')
   process.exit(1)
 }
 
@@ -253,16 +289,15 @@ for (let k = dupCount - 1; k >= 1; k -= 1) {
   changes.push('删除重复 alwaysLoaded（原 line ' + (idx + 1) + '）')
 }
 if (state.anchorIdx >= 0) {
-  const inlineVal = /^[^:]+:\s*(.*)$/.exec(next[state.anchorIdx])[1].trim()
+  // 键行之后一切更深缩进行都算块体：`- x` 列表、跨行 `[ … ]` 流式序列、值内联后残留的孤儿行。
+  // 旧版只吃 `- ` 破折号行，遇到跨行 `[` 就留下孤儿块 → `alwaysLoaded: [...]` 紧跟 `[`
+  // 的非法结构，dsh 装载期报 bad indentation of a mapping entry（2026-12-04 事故）。
   let end = state.anchorIdx + 1
-  if (inlineVal === '') {
-    while (end < state.modeEnd) {
-      const line = next[end]
-      if (line.trim() === '') break
-      if (indentOf(line).length <= state.childIndent.length) break
-      if (!/^\s*-\s/.test(line)) break
-      end += 1
-    }
+  while (end < state.modeEnd) {
+    const line = next[end]
+    if (line.trim() === '') break
+    if (indentOf(line).length <= state.childIndent.length) break
+    end += 1
   }
   next.splice(state.anchorIdx, end - state.anchorIdx, newLine)
   changes.push('alwaysLoaded ' + JSON.stringify(state.names ?? []) + ' -> ' + target.length + ' 项')
@@ -287,14 +322,22 @@ mkdirSync(BACKUP_DIR, { recursive: true })
 const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
 const backup = join(BACKUP_DIR, 'cordis.patch.yml.' + PROFILE + '.pre-ops-al-' + stamp)
 copyFileSync(FILE, backup)
+const nextText = next.join(eol) + (trailing ? eol : '')
+const preParse = yamlError(nextText)
+if (preParse !== null) die('改写结果是非法 YAML，拒绝写盘（原文件未动）: ' + preParse)
 const tmp = FILE + '.ops-al-tmp'
-writeFileSync(tmp, next.join(eol) + (trailing ? eol : ''), 'utf8')
+writeFileSync(tmp, nextText, 'utf8')
 renameSync(tmp, FILE)
 
 const verify = inspect(split(readFileSync(FILE, 'utf8')).lines)
 if (!(verify.entry && verify.mode && verify.anchors.length === 1 && sameNames(verify.names, target))) {
   copyFileSync(backup, FILE)
   die('post-write self-check failed, restored from ' + backup)
+}
+const postParse = yamlError(readFileSync(FILE, 'utf8'))
+if (postParse !== null) {
+  copyFileSync(backup, FILE)
+  die('写后 YAML 解析失败，已从备份恢复 ' + backup + ': ' + postParse)
 }
 
 console.log('PATCH [ops-al] ' + FILE)

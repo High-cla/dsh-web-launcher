@@ -217,6 +217,15 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 复验：`node %USERPROFILE%\.dsh\patch-ops-always-loaded.mts --check` → SKIP；`node tools\test-ops-always-loaded.mts` → 18 pass / 0 fail；`dsh --profile web --dump-config` → compose=0；`run-hooks.mts` → 10/10 ok。
 - 失效判据：钩子又写出第二个 `alwaysLoaded`，或 `--check` 对含重复键的 profile 返回 SKIP。
 
+#### 2026-12-04 补：跨行 `[ … ]` 块体与孤儿块（症状：`bad indentation of a mapping entry (557:9)`，dsh 直接起不来）
+
+- 症状：dsh 崩在装载期，栈顶 `parsePatchList (…/@deepseek-ai/dsh-app-boot/lib/index.js:4765)`：`dsh: failed to parse overlay C:\Users\11\.dsh\profiles\web\cordis.patch.yml: YAMLException: bad indentation of a mapping entry (557:9)`；出错处是 `alwaysLoaded: ["glob", …]` 紧跟一行 `        [`。启动器黑窗、GUI 全不可用。
+- 根因：写路径里「吃掉块体」的循环只认 `- ` 破折号行（旧代码 `if (!/^\s*-\s/.test(line)) break`）。当值写成跨行流式序列（键行 `alwaysLoaded:`，下一行 `        [`，再是 `"glob",` … `        ]`）时，第一行 `[` 不匹配 `- ` → 循环立刻 break → splice 只替换键行、把 `[ … ]` 原样留在后面，产出「单行内联值 + 孤儿流式块」，yaml 判定非法缩进。写后自检只看键与名字、不看是否残留孤儿块，因此静默落盘，直到 dsh 装载才炸。
+- 做法：① 去掉破折号白名单 —— 键行之后**一切更深缩进行**（`- x` 列表 / 跨行 `[ … ]` / 值已内联后残留的孤儿块）都算块体，整段替换为规范单行内联；② `inspect()` 增加 `bodyLines`（键行之后更深缩进的非空行数），SKIP 条件加 `bodyLines === 0`，即规范形态只允许单行内联、后面不许跟任何块；③ 加 dsh 自带 `yaml` 的语法闸：写盘前解析 `nextText` 失败即 `die` 且不写，写后回读解析失败即从备份回滚；`--check` 多打一行 `body: 键后有 N 行块体/续行`。解析器从 `join(HOME,'.dsh','profiles',PROFILE,'package.json')` 用 `createRequire` 取，取不到只告警不阻断。
+- 证据：`T16`（键行 + 跨行 `[ … ]`）修前产出非法文件，`T18`（内联值 + 孤儿块 = 事故现场）修前报 `SKIP` 放着不动；修后两者与 live **逐字节相同**。真机端到端：把真实 598 行 overlay 复制一份、按事故形态注入孤儿块，跑部署后的钩子 → 修完与真实文件逐字节相同。`tools/test-ops-always-loaded.mts` → **21 pass / 0 fail**。
+- 复验：`node %USERPROFILE%\.dsh\patch-ops-always-loaded.mts --check` → SKIP；`node D:\git\dsh-launcher-kit\tools\test-ops-always-loaded.mts` → 21 pass / 0 fail；`dsh --profile web --dump-config` → compose=0；`run-hooks.mts` → 10/10 ok（291ms）；`verify-launcher-channel.mts` → 10 项全通过。
+- 失效判据：dsh 装载期再报 `bad indentation`；或 `--check` 对「内联值 + 孤儿块」的文件返回 SKIP；或 `test-ops-always-loaded.mts` 的 T16/T18 变红。
+
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。

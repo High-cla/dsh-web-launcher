@@ -1,17 +1,19 @@
-// test-ops-always-loaded.mts — patch-ops-always-loaded.mts 的自检矩阵（18 项，2026-11-30 建 / 2026-12-02 扩）。
+// test-ops-always-loaded.mts — patch-ops-always-loaded.mts 的自检矩阵（21 项，2026-11-30 建 / 2026-12-02 扩 / 2026-12-04 扩）。
 // 每个用例都在临时副本上跑真实钩子进程，断言退出码 + 文件字节级结果；不碰真实 profile 的写入路径
 // （T2 只验证「已是目标值时连字节都不动」）。备份目录也改到临时区，避免污染 launcher-backups。
 //
 // 用法：node tools/test-ops-always-loaded.mts
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOME = process.env.USERPROFILE ?? process.env.HOME ?? ''
-const HOOK = join(HERE, '..', 'hooks', 'patch-ops-always-loaded.mts')
+// 仓库里跑用 hooks/ 子目录；deploy.cmd 把 *.mts 平铺进 %USERPROFILE%\.dsh\，运行时副本改用同目录布局
+const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-ops-always-loaded.mts')
+const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-ops-always-loaded.mts')
 const LIVE = process.env.DSH_CORDIS_PATCH ?? join(HOME, '.dsh', 'profiles', 'web', 'cordis.patch.yml')
 const OPS_LIB = join(dirname(LIVE), 'node_modules', 'dsh-ops', 'lib')
 const W = join(tmpdir(), 'ops-al-test')
@@ -135,5 +137,33 @@ check('T14b duplicate merged to live', t14.code === 0 && readFileSync(t14file, '
 const t15file = write('quoted-wrong.yml', live.replace(KEY_RE, quotedKeyLine.replace(/\[.*\]/, '["grep"]')))
 const t15 = run(t15file, [])
 check('T15 quoted wrong value repaired', t15.code === 0 && readFileSync(t15file, 'utf8') === live, t15.out.trim())
+// T16 跨行流式块体（键行 + 下一行的 [ … ]）-> 必须整段吃掉，产出内联单行
+const flowBody = [
+  '      alwaysLoaded:',
+  '        [',
+  '          "glob",',
+  '          "grep",',
+  '          "read_files",',
+  '          "stat",',
+  '          "edit_file",',
+  '          "write_file",',
+  '          "diff"',
+  '        ]',
+].join('\n')
+const t16file = write('flow-body.yml', live.replace(KEY_RE, flowBody))
+const t16 = run(t16file, [])
+check('T16 flow block body -> inline', t16.code === 0 && readFileSync(t16file, 'utf8') === live, t16.out.trim())
+
+// T17 内联键 + 紧随的跨行流式块体（重复键）-> 合并回 live
+const t17file = write('flow-body-dup.yml', live.replace(KEY_RE, keyLine + '\n' + flowBody))
+const t17 = run(t17file, [])
+check('T17 flow body duplicate merged', t17.code === 0 && readFileSync(t17file, 'utf8') === live, t17.out.trim())
+
+// T18 2026-12-04 事故形态：值已内联，但孤儿 [ … ] 块体留在下一行（dsh 报 bad indentation）
+const orphan = keyLine + '\n' + flowBody.split('\n').slice(1).join('\n')
+const t18file = write('orphan-body.yml', live.replace(KEY_RE, orphan))
+const t18 = run(t18file, [])
+check('T18 orphan flow body repaired', t18.code === 0 && readFileSync(t18file, 'utf8') === live, t18.out.trim())
+
 console.log('---- ' + pass + ' pass / ' + fail + ' fail')
 process.exit(fail === 0 ? 0 : 1)

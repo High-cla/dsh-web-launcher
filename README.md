@@ -42,7 +42,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 ```bash
 node tools\verify-launcher-channel.mts        # 启动器干跑，1.2s，无网络、无真实安装/启动 —— 10 项
 node tools\test-install-heal.mts              # 自愈钩子分支矩阵，数秒，stub npm —— 8 项
-node tools\test-ops-always-loaded.mts         # alwaysLoaded 钩子分支矩阵，临时副本 —— 18 项
+node tools\test-ops-always-loaded.mts         # alwaysLoaded 钩子分支矩阵，临时副本 —— 21 项
 ```
 
 验证器把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**10 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用、**启动器纯 ASCII**、**无碎片命令执行**（`is not recognized`）。
