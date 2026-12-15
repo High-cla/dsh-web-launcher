@@ -29,7 +29,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
 | `patch-ptc-preset.mts` | ops-ptc 预设片段四处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph`；④ 启用 `workflow-ptc`（Ralph 的 `workflowEngine` 提供者，`tool-workflow` 仍 disabled） | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
 | `patch-ops-always-loaded.mts` | ops-ptc 的 7 个常用 PTC API 每轮先 `ops_load_sdk` 才可用；热重载 remount 又把 `selected` 归零，税反复交 | `profiles/web/cordis.patch.yml` 的 `dsh-ops` → `ops-ptc.alwaysLoaded` | 无上游锚点（纯用户层配置，上游不认识该键的默认值） |
-| `patch-ops-resident-fastctx-run.mts` | fastctx MCP 的 `mcp__fastctx__run` 在 ops-ptc 下被 surface lock 隐藏，每会话需 `ops_discover_tool` 选 `fastctx-run` | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名） |
+| `patch-ops-resident-fastctx-run.mts` | fastctx shell 家族 5 个工具（run + run_background/job_output/job_kill/job_list）在 ops-ptc 下被 surface lock 隐藏 | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名） |
 | `patch-ops-catalog-always-loaded.mts` | dsh-ops 0.5.8 的 catalog 模式把 resident 写死为空集，`ops-ptc.alwaysLoaded` 7 项失效 | `profiles/web/node_modules/dsh-ops/lib/publication/ptc.js` 的 resident/pool/surfaceFor | 上游 catalog 模式尚未兑现 alwaysLoaded（`probe=resident` 只发 discover/tool_info） |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
@@ -232,7 +232,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 ### 12. patch-ops-resident-fastctx-run.mts（2026-12-15 新增：fastctx shell 常驻 ops-ptc）
 
 - 症状：ops-ptc 的 surface lock（`dsh-ops/lib/ptc/surface-lock.js:116` 的 `visible = LOCK_ALWAYS_VISIBLE ∪ LOCK_OFFICIAL_TOOLS ∪ keep()`）隐藏所有继承工具；fastctx MCP 的 `mcp__fastctx__run` 即使写进 v2 用户目录（`~/.dsh/ops-tools.user.json` 的 host 条目 `fastctx-run` → `target: mcp__fastctx__run`）也只在 `ops_discover_tool` 选中后放开，新会话每轮都要重选，不是常驻。
-- 做法：把 `'mcp__fastctx__run'` 加进 `LOCK_ALWAYS_VISIBLE`（`surface-lock.js:22`）：`['subagent', 'subagent_fork', 'subagent-control', 'mcp__fastctx__run']`。同名工具未挂载时无副作用（只有出现在 `restrictable` 的名字才被 deny 过滤）；v2 目录条目保留作可发现性与兜底。
+- 做法：把 fastctx shell 家族 5 个名字加进 `LOCK_ALWAYS_VISIBLE`（`surface-lock.js:22`）：`['subagent', 'subagent_fork', 'subagent-control', 'mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']`。其中 run 是普通命令，其余 4 个管理后台任务（run 上限 4 分钟，长任务必须后台）。同名工具未挂载时无副作用（只有出现在 `restrictable` 的名字才被 deny 过滤）；v2 目录条目保留作可发现性与兜底。
 - 幂等/写入纪律：已含该名 → `SKIP` exit 0；`--check` 需补时 exit 1；备份 `launcher-backups/surface-lock.js.pre-ops-resident-<ts>` → 写 `.tmp-ops-resident-<pid>` → rename → 回读校验，失败回滚。
 - 逃生舱：`DSH_PROFILE`（默认 web）、`DSH_OPS_SURFACE_LOCK`（目标路径覆盖）、`DSH_BACKUP_DIR`。
 - 生效：dsh-ops 模块在 DSH 启动时加载，本钩子在启动器钩子阶段先改盘；需**重启 DSH** 才在运行进程里生效（ESM 模块缓存不会热替换常量）。
