@@ -22,6 +22,7 @@ const REST = [
   'patch-ptc-preset',
   'patch-ops-always-loaded',
   'patch-ops-resident-fastctx-run',
+  'patch-ops-catalog-always-loaded',
 ]
 
 function runOne(name) {

@@ -30,6 +30,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-ptc-preset.mts` | ops-ptc 预设片段四处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph`；④ 启用 `workflow-ptc`（Ralph 的 `workflowEngine` 提供者，`tool-workflow` 仍 disabled） | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
 | `patch-ops-always-loaded.mts` | ops-ptc 的 7 个常用 PTC API 每轮先 `ops_load_sdk` 才可用；热重载 remount 又把 `selected` 归零，税反复交 | `profiles/web/cordis.patch.yml` 的 `dsh-ops` → `ops-ptc.alwaysLoaded` | 无上游锚点（纯用户层配置，上游不认识该键的默认值） |
 | `patch-ops-resident-fastctx-run.mts` | fastctx MCP 的 `mcp__fastctx__run` 在 ops-ptc 下被 surface lock 隐藏，每会话需 `ops_discover_tool` 选 `fastctx-run` | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名） |
+| `patch-ops-catalog-always-loaded.mts` | dsh-ops 0.5.8 的 catalog 模式把 resident 写死为空集，`ops-ptc.alwaysLoaded` 7 项失效 | `profiles/web/node_modules/dsh-ops/lib/publication/ptc.js` 的 resident/pool/surfaceFor | 上游 catalog 模式尚未兑现 alwaysLoaded（`probe=resident` 只发 discover/tool_info） |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
@@ -238,6 +239,18 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 复验（2026-12-15）：`node %USERPROFILE%\.dsh\patch-ops-resident-fastctx-run.mts --check` → `NEED` 1（改前）/ `SKIP` 0（改后）；应用输出 `PATCH [ops-resident] added mcp__fastctx__run to LOCK_ALWAYS_VISIBLE; backup: launcher-backups\surface-lock.js.pre-ops-resident-20261215T090155Z`；模块导入 `LOCK_ALWAYS_VISIBLE` = `["subagent","subagent_fork","subagent-control","mcp__fastctx__run"]`；`node --check run-hooks.mts` → exit 0；`dsh --profile web --dump-config` → exit 0、stderr 空。
 - 失效判据：新会话首步 SDK 没有 `mcp__fastctx__run` 绑定（且 `fastctx-run` 目录条目可见）→ 检查 dsh-ops 升级是否覆盖了 `surface-lock.js`（钩子应在下次启动重打）或 `LOCK_ALWAYS_VISIBLE` 不再被 surface lock 使用。
 - 注意：修改的是 `node_modules/dsh-ops` 安装副本；dsh-ops 升级会覆盖，但启动钩子每次启动重打；若上游改结构导致 `RE` 找不到赋值，钩子 `FAIL` 退出 1（启动器只告警不阻塞），需按新代码调整钩子或等上游提供配置项。
+
+### 13. patch-ops-catalog-always-loaded.mts（2026-12-15 新增：catalog 模式兑现 alwaysLoaded）
+
+- 症状：ops-ptc 在新版 dsh-ops 是 JSON 目录模式，`publication/ptc.js:95` 的 `const resident = new Set(catalog ? [] : plan.firstRound)` 把 resident 固定空集，`surfaceFor` 的 catalog resident 只有 discover_tool/tool_info；`cordis.patch.yml` 里 `ops-ptc.alwaysLoaded` 的 7 项（glob/grep/read_files/stat/edit_file/write_file/diff）因此实际失效，新会话每个文件工具都要 `ops_discover_tool` 选一次。
+- 做法（3 处）：`resident` 在 catalog 模式改为 `config.alwaysLoaded`；catalog 模式 `pool` 并入 `config.alwaysLoaded`；`surfaceFor` 的 catalog resident 拼接 `[...resident].filter(reachable).map(publicToolName)`（保持 discover_tool/tool_info 在前）。
+- 幂等/写入纪律：已含 marker `// [ops-catalog-always-loaded]` → `SKIP` exit 0；`--check` 需补时 exit 1；备份 `launcher-backups/publication-ptc.js.pre-ops-catalog-al-<ts>` → 临时文件 → rename → 回读校验，失败回滚；锚点缺失（上游改代码）→ `FAIL` exit 1。
+- 逃生舱/参数：`DSH_PROFILE`（默认 web）、`DSH_HOME`、`DSH_OPS_PUBLICATION`（目标覆盖）、`DSH_BACKUP_DIR`。
+- 生效：需重启 DSH（ESM 模块缓存不热替换常量）。
+- 复验（2026-12-15）：`--check` NEED 1 → 应用 `PATCH [ops-catalog-al] catalog mode honors alwaysLoaded; backup: launcher-backups\publication-ptc.js.pre-ops-catalog-al-20261215T090932Z` → 再查 `SKIP` 0；`node --check publication/ptc.js` SYNTAX=0；diff 三处与预期一致。
+- 失效判据：新会话首步 SDK 没有 `ops_glob/ops_grep/ops_read_files/ops_stat/ops_edit_file/ops_write_file/ops_diff`（且配置 alwaysLoaded 仍含 7 项）→ 检查 dsh-ops 是否升级覆盖（下次启动钩子重打）或上游改了 `publication/ptc.js` 结构使锚点失配（钩子会 FAIL）。
+
+## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。
 
