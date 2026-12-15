@@ -16,7 +16,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 > npm 是原生 Windows 程序：`--pack-destination` 必须给 `C:/...` 形式，给 MSYS 的 `/tmp/...` 会以 `C:\tmp\...` 解析并以 ENOENT 失败。
 
-## 保留（10 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
+## 保留（13 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
@@ -31,6 +31,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-ops-always-loaded.mts` | ops-ptc 的 7 个常用 PTC API 每轮先 `ops_load_sdk` 才可用；热重载 remount 又把 `selected` 归零，税反复交 | `profiles/web/cordis.patch.yml` 的 `dsh-ops` → `ops-ptc.alwaysLoaded` | 无上游锚点（纯用户层配置，上游不认识该键的默认值） |
 | `patch-ops-resident-fastctx-run.mts` | fastctx shell 家族 5 个（run + run_background/job_output/job_kill/job_list）与 billion-context 8 个（compress/decompress/search_context/acp_status/absorb/acp_retire/acp_restore/acp_rewrite）在 ops-ptc 下被 surface lock 隐藏 | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名） |
 | `patch-ops-catalog-always-loaded.mts` | dsh-ops 0.5.8 的 catalog 模式把 resident 写死为空集，`ops-ptc.alwaysLoaded` 7 项失效 | `profiles/web/node_modules/dsh-ops/lib/publication/ptc.js` 的 resident/pool/surfaceFor | 上游 catalog 模式尚未兑现 alwaysLoaded（`probe=resident` 只发 discover/tool_info） |
+| `patch-ops-user-index-cbm.mts` | 工具目录向导会整份重写 `ops-tools.user.json`，手工保留的 16 条 codebase-memory 目录条目被清掉 | `~/.dsh/ops-tools.user.json`（v2 `tools[]` 的 host 条目，按 id 补齐、不覆盖同 id） | 无上游钩子；目录文件是用户层配置，向导不保留 cbm 条目 |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
 
 ### 1. patch-dsh-install-heal.mts（2026-11-29 起：离线优先）
@@ -249,6 +250,15 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 生效：需重启 DSH（ESM 模块缓存不热替换常量）。
 - 复验（2026-12-15）：`--check` NEED 1 → 应用 `PATCH [ops-catalog-al] catalog mode honors alwaysLoaded; backup: launcher-backups\publication-ptc.js.pre-ops-catalog-al-20261215T090932Z` → 再查 `SKIP` 0；`node --check publication/ptc.js` SYNTAX=0；diff 三处与预期一致。
 - 失效判据：新会话首步 SDK 没有 `ops_glob/ops_grep/ops_read_files/ops_stat/ops_edit_file/ops_write_file/ops_diff`（且配置 alwaysLoaded 仍含 7 项）→ 检查 dsh-ops 是否升级覆盖（下次启动钩子重打）或上游改了 `publication/ptc.js` 结构使锚点失配（钩子会 FAIL）。
+
+### 14. patch-ops-user-index-cbm.mts（2026-12-15 新增：启动时补齐 codebase-memory 目录条目）
+
+- 症状：`~/.dsh/ops-tools.user.json` 被 dsh-ops 的目录向导整份重写回 48 条后，原先手工合并的 16 条 codebase-memory host 条目丢失；`ops_discover_tool` 查询 `mcp__codebase_memory__search_graph` 无匹配。
+- 做法：启动钩子读取 JSON（不存在则 SKIP，JSON/版本/tools 结构非法则 FAIL exit 1 且不修改），按 `id` 判断并按 16 个固定 id 追加 `{kind:'host', target:'mcp__codebase_memory__<tool>'}`（`index_repository/search_graph/query_graph/trace_path/get_code_snippet/get_file_outline/get_graph_schema/compare_graphs/get_architecture/search_code/list_projects/index_status/check_index_coverage/detect_changes/manage_adr/ingest_traces`，排除 `delete_project`）；不覆盖同 id 用户条目，不破坏其余 48 条。
+- 幂等/写入纪律：16 个 id 全在 → `SKIP` exit 0；`--check` 缺项 → exit 1；备份到 `launcher-backups/ops-tools.user.json.pre-ops-user-index-cbm-<ts>` → 写 `.tmp-ops-user-index-cbm-<pid>` → rename → 回读校验 16 个 id 与 version 2，失败回滚。
+- 逃生舱/参数：`DSH_OPS_USER_INDEX`（目标文件）、`DSH_BACKUP_DIR`（备份目录）、`DSH_HOME`。
+- 生效与验证（2026-12-15）：`node --check` hook/run-hooks exit 0；apply 输出 `PATCH [ops-user-index-cbm] added 16 entries …`（备份 `ops-tools.user.json.pre-ops-user-index-cbm-20261215T111322Z`）；再次运行与 `--check` 均 `SKIP`；`parseToolIndex` 得 user 64 条（48 host + 16 cbm），与 bundled 17 条无 clash、无 dup id/target；全部 `mcp__codebase_memory__*` target 正确。需重启 DSH 让目录索引重新加载。
+- 失效判据：向导重写后新会话仍找不到 cbm 目录条目 → 检查 `run-hooks.mts` REST 是否包含 `patch-ops-user-index-cbm`，以及目标 JSON 是否仍为 v2 结构。
 
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 

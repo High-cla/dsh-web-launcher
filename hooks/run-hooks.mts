@@ -23,6 +23,7 @@ const REST = [
   'patch-ops-always-loaded',
   'patch-ops-resident-fastctx-run',
   'patch-ops-catalog-always-loaded',
+  'patch-ops-user-index-cbm',
 ]
 
 function runOne(name) {
