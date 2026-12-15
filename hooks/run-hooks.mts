@@ -21,6 +21,7 @@ const REST = [
   'patch-iot-seams-memo',
   'patch-ptc-preset',
   'patch-ops-always-loaded',
+  'patch-ops-resident-fastctx-run',
 ]
 
 function runOne(name) {
