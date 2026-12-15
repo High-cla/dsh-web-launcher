@@ -20,7 +20,7 @@ const PROFILE = process.env.DSH_PROFILE || 'web'
 const DSH_HOME = process.env.DSH_HOME || join(HOME, '.dsh')
 const TARGET = process.env.DSH_OPS_SURFACE_LOCK || join(DSH_HOME, 'profiles', PROFILE, 'node_modules', 'dsh-ops', 'lib', 'ptc', 'surface-lock.js')
 const BACKUP_DIR = process.env.DSH_BACKUP_DIR || join(DSH_HOME, 'launcher-backups')
-const NAMES = ['mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']
+const NAMES = ['mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list', 'compress', 'decompress', 'search_context', 'acp_status', 'absorb', 'acp_retire', 'acp_restore', 'acp_rewrite']
 const RE = /(export const LOCK_ALWAYS_VISIBLE = \[)([^\]]*)(\])/
 
 if (!existsSync(TARGET)) {
