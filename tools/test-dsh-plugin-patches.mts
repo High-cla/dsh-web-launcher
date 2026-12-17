@@ -150,7 +150,7 @@ const envOps = {
 }
 const o1 = run(OPS, [], envOps)
 const docAfter = JSON.parse(readFileSync(idx1, 'utf8'))
-check('O1 default visits all five subpatches despite first FAIL (no short-circuit)', o1.code === 1 && /always-loaded=FAIL/.test(o1.out) && /ptc-preset=OK/.test(o1.out) && /resident=OK/.test(o1.out) && /catalog-always-loaded=OK/.test(o1.out) && /user-index-cbm=OK/.test(o1.out), o1.out.trim())
+check('O1 default visits all six subpatches despite first FAIL (no short-circuit)', o1.code === 1 && /always-loaded=FAIL/.test(o1.out) && /ptc-preset=OK/.test(o1.out) && /resident=OK/.test(o1.out) && /catalog-always-loaded=OK/.test(o1.out) && /user-index-cbm=OK/.test(o1.out) && /compaction-command=OK/.test(o1.out), o1.out.trim())
 check('O1b later subpatch still applied: keep-me kept + 16 cbm appended, version 2', docAfter.version === 2 && docAfter.tools.length === 17 && docAfter.tools[0].id === 'keep-me' && docAfter.tools.filter((t) => t.id.startsWith('cbm-')).length === 16 && o1.out.includes('PATCH [ops-user-index-cbm]'), JSON.stringify({ tools: docAfter.tools.length, out: o1.out.trim().slice(-300) }))
 
 // O2 默认入口幂等：第 2 次只有首项 FAIL，user-index 已齐全 SKIP，不再改文件/新增备份

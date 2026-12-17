@@ -1,19 +1,18 @@
 #!/usr/bin/env node
-// patch-dsh-ops.mts — dsh-ops 的唯一插件补丁（2026-12-17 合并）
-//
-// 原先由五个独立启动期钩子修改同一个插件的五处面；现在只有一个入口，仍按五个独立子补丁
+// 原先由五个独立启动期钩子修改同一个插件的五处面；现在只有一个入口，按六项独立子补丁
 // 判定、备份、写入与回读。一个子补丁失败不会阻止其余子补丁尝试；存在 NEED/FAIL 时退出 1。
-// 合并的是启动生命周期与插件归属，不是把五个修复揉成一次不可分割的写入。
+// 合并的是启动生命周期与插件归属，不是把这些修复揉成一次不可分割的写入。
 //
 //   1) always-loaded       profile/cordis.patch.yml: dsh-ops.ops-ptc.alwaysLoaded 七个常用 PTC API
 //   2) ptc-preset          dsh-ops/presets/ops-ptc.patch.yml: bash 组、压缩交棒、Ralph/workflow-ptc
 //   3) resident            dsh-ops/lib/ptc/surface-lock.js: fastctx 5 + bili 活跃 7，剪掉 3 个停用名
 //   4) catalog-always-loaded dsh-ops/lib/publication/ptc.js: catalog 模式也兑现 alwaysLoaded
 //   5) user-index-cbm      ops-tools.user.json: 保住 16 个 codebase-memory 目录项
+//   6) compaction-command  dsh-ops/lib/presets/ops-ptc/register.js: 恢复宿主 compaction 组注册与官方手动 /compact
 //
 // 用法：node patch-dsh-ops.mts [--check] [--profile <name>] [--only <subpatch>]
 //   --check      只报告：任一子补丁需要修改则退出 1（子补丁的 FAIL 也退出 1）
-//   --only <id>  只运行一个子补丁；id 见上方五个名字（测试/排障用）
+//   --only <id>  只运行一个子补丁；id 见上方六个名字（测试/排障用）
 //   环境：DSH_PROFILE / DSH_PROFILE_DIR / DSH_HOME / DSH_BACKUP_DIR 及原先各子补丁的
 //         目标覆盖与逃生开关（见各段注释）；DSH_PROFILE 默认 web。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -707,6 +706,125 @@ function patchUserIndexCbm() {
 }
 
 // ============================================================================
+// 6) compaction-command — dsh-ops/lib/presets/ops-ptc/register.js: 恢复官方手动 /compact
+// 背景：dsh-ops@0.5.8 的 activate() 用 COMPACT_PLUGIN_KEEP 过滤顶层插件，compaction 组被丢弃，
+//       command-compact/compaction-basic/tool-result-pruner 都没有注册（不是 YAML 缺失）。
+// 做法：只把完整 compaction 组加回原始顶层顺序；沿用已装 ops-ptc.patch.yml 的原组，
+//       compaction-basic 仍 auto:false / thresholdRatio:0.85，裁剪器原配置不动，不开启自动压缩。
+//       邻近注释同步：不再声称丢弃 compaction，并写明本机保留及已知的 pruner 副作用。
+// 幂等/漂移：只接受唯一原始块 -> 唯一本地规范块；规范块已验证则 SKIP。手工只改代码、
+//           仅有 marker、重复块或上游注释漂移都 FAIL，不猜测、不重复插入、不写盘。
+// 写纪律：备份是独立副本；先写同目录临时文件再原子 rename，目标若与 pnpm store 硬链接，
+//         替换的是安装目录项，store 对端内容与链接不被原地改写；回读不一致才从备份恢复。
+// 逃生：DSH_OPS_REGISTER 覆盖测试目标；DSH_BACKUP_DIR 隔离备份。回滚为恢复独立备份并重启，
+//      不要重装或升级 dsh-ops（会覆盖全部本机补丁）；上游正式适配后再退役本项。
+// ============================================================================
+const CMP_LABEL = 'ops-compaction'
+const CMP_MARK = '// [ops-compaction]'
+const CMP_BACKUP_PREFIX = 'dsh-ops-0.5.8-register.js.bak-'
+const CMP_BACKUP_SUFFIX = '-pre-ops-compaction'
+const CMP_OLD_BLOCK = [
+  "/**",
+  " * Keep the host capabilities the JSON directory cannot replace: agent identity,",
+  " * instructions, time context, the PTC tool row, and the delegation group. That",
+  " * host group provides subagent, subagent_fork, and subagent-control. Its workflow",
+  " * plugins are already disabled upstream.",
+  " *",
+  " * The PTC row is named by the shipped fragment's dialect (`tool-registry-ptc`);",
+  " * `adaptPresetForHost` renames it to `tool-executor-ptc` before this projection on",
+  " * a 0.2.2 / 0.2.3-alpha.2 host, so `PTC_TOOL_ROWS` accepts either id.",
+  " *",
+  " * Continue dropping the rows the JSON directory replaces: tool-bash, tool-fs,",
+  " * tool-fs-search, tool-jobs, tool-schedule, skill-filesystem, tool-skill,",
+  " * command-goal, tool-goal, planning, compaction, tool-ask-user, tool-todo,",
+  " * tool-web, present, tool-document, tool-plugin-manager, and",
+  " * tool-plugin-market.",
+  " * Review this allowlist when the host adds or renames a tool group, since the",
+  " * filter silently drops unlisted groups (#1139).",
+  " */",
+  "export const COMPACT_PLUGIN_KEEP = ['persona', 'agent-instructions', 'time-context', 'delegation', 'tool-registry-ptc'];",
+].join('\n')
+const CMP_NEW_BLOCK = [
+  "/**",
+  " * Keep the host capabilities the JSON directory cannot replace: agent identity,",
+  " * instructions, time context, the PTC tool row, the delegation group, and the",
+  " * whole compaction group. The delegation group provides subagent, subagent_fork,",
+  " * and subagent-control; its workflow plugins are already disabled upstream.",
+  " *",
+  " * The PTC row is named by the shipped fragment's dialect (`tool-registry-ptc`);",
+  " * `adaptPresetForHost` renames it to `tool-executor-ptc` before this projection on",
+  " * a 0.2.2 / 0.2.3-alpha.2 host, so `PTC_TOOL_ROWS` accepts either id.",
+  " *",
+  " * Continue dropping the rows the JSON directory replaces: tool-bash, tool-fs,",
+  " * tool-fs-search, tool-jobs, tool-schedule, skill-filesystem, tool-skill,",
+  " * command-goal, tool-goal, planning, tool-ask-user, tool-todo,",
+  " * tool-web, present, tool-document, tool-plugin-manager, and",
+  " * tool-plugin-market.",
+  " * Review this allowlist when the host adds or renames a tool group, since the",
+  " * filter silently drops unlisted groups (#1139).",
+  " */",
+  "// [ops-compaction] Local launcher adaptation: keep the whole shipped host",
+  "// compaction group on ops-ptc for the official /compact command, backend, and",
+  "// tool-result-pruner. Its untouched fragment keeps auto:false and the original",
+  "// thresholdRatio/head/tail settings; this list alone never enables auto.",
+  "export const COMPACT_PLUGIN_KEEP = ['persona', 'agent-instructions', 'time-context', 'compaction', 'delegation', 'tool-registry-ptc'];",
+].join('\n')
+
+function patchCompactionCommand() {
+  const target = process.env.DSH_OPS_REGISTER || join(PROFILE_DIR, 'node_modules', 'dsh-ops', 'lib', 'presets', 'ops-ptc', 'register.js')
+  if (!existsSync(target)) {
+    console.log('SKIP  [ops-compaction] target missing: ' + target)
+    return 0
+  }
+  const text = readFileSync(target, 'utf8')
+  const oldCount = text.split(CMP_OLD_BLOCK).length - 1
+  const newCount = text.split(CMP_NEW_BLOCK).length - 1
+  const markerCount = text.split(CMP_MARK).length - 1
+  if (newCount === 1 && oldCount === 0 && markerCount === 1) {
+    console.log('SKIP  [ops-compaction] canonical patched form verified: compaction group kept; auto:false remains untouched')
+    return 0
+  }
+  if (oldCount !== 1 || newCount !== 0 || markerCount !== 0) {
+    fail(CMP_LABEL, 'unexpected register.js shape (old=' + oldCount + ', canonical=' + newCount + ', markers=' + markerCount + '); refusing partial or unrecognized patch, file untouched: ' + target)
+  }
+  if (CHECK) {
+    console.log('NEED  [ops-compaction] retain the whole compaction group in COMPACT_PLUGIN_KEEP (official /compact + backend + pruner; auto:false preserved) in ' + target)
+    return 1
+  }
+  const at = text.indexOf(CMP_OLD_BLOCK)
+  const updated = text.slice(0, at) + CMP_NEW_BLOCK + text.slice(at + CMP_OLD_BLOCK.length)
+  if (updated === text) fail(CMP_LABEL, 'nothing changed')
+  makeBackupDir()
+  const backup = join(BACKUP_DIR, CMP_BACKUP_PREFIX + backupStamp() + CMP_BACKUP_SUFFIX)
+  if (existsSync(backup)) fail(CMP_LABEL, 'backup already exists; refusing to overwrite: ' + backup)
+  copyFileSync(target, backup)
+  try {
+    if (readFileSync(backup, 'utf8') !== text) throw new Error('bytes differ')
+  } catch (error) {
+    fail(CMP_LABEL, 'backup verification failed, target untouched: ' + backup + ': ' + errorText(error))
+  }
+  const tmp = target + '.tmp-ops-compaction-' + process.pid
+  try {
+    writeFileSync(tmp, updated, { encoding: 'utf8', flag: 'wx' })
+    renameSync(tmp, target)
+  } catch (error) {
+    try { if (existsSync(tmp)) rmSync(tmp, { force: true }) } catch {}
+    fail(CMP_LABEL, 'atomic replace failed: ' + errorText(error))
+  }
+  let back
+  try { back = readFileSync(target, 'utf8') } catch (error) {
+    try { copyFileSync(backup, target) } catch (restoreError) { fail(CMP_LABEL, 'read-back failed and restore failed: ' + errorText(error) + '; ' + errorText(restoreError)) }
+    fail(CMP_LABEL, 'read-back failed; restored ' + backup + ': ' + errorText(error))
+  }
+  if (back !== updated) {
+    try { copyFileSync(backup, target) } catch (error) { fail(CMP_LABEL, 'read-back mismatch and restore failed: ' + errorText(error) + '; backup: ' + backup) }
+    fail(CMP_LABEL, 'read-back mismatch; restored ' + backup)
+  }
+  console.log('PATCH [ops-compaction] added compaction to COMPACT_PLUGIN_KEEP in declared order for official /compact; backup: ' + backup)
+  return 0
+}
+
+// ============================================================================
 // 插件入口：子补丁顺序执行、互不短路；子补丁内部失败回滚，不影响后续子补丁。
 // ============================================================================
 const STEPS = [
@@ -715,6 +833,7 @@ const STEPS = [
   { id: 'resident', run: patchResident },
   { id: 'catalog-always-loaded', run: patchCatalogAlwaysLoaded },
   { id: 'user-index-cbm', run: patchUserIndexCbm },
+  { id: 'compaction-command', run: patchCompactionCommand },
 ]
 if (ONLY !== undefined && !STEPS.some((step) => step.id === ONLY)) {
   console.error('FAIL  [dsh-ops] unknown --only ' + ONLY + ' (expected ' + STEPS.map((step) => step.id).join(', ') + ')')

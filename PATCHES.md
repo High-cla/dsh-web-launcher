@@ -1,6 +1,6 @@
 # 补丁台账
 
-核验基线（最近）：`@deepseek-ai/dsh@0.3.0-rc.4`（next）、`@earendil-works/pi-ai@1.10.0`、`@sunjuntao/dsh-prompt-library@1.1.0`、`dsh-live-compact@1.1.22`、`dsh-ops@0.5.8`、`billion-context@0.1.219`、`fastctx@0.2.6`、`node-pty@1.2.0-beta.15`（核验日期 2026-12-17；原 13 个补丁分项均仍有效，未发现上游修复；同日合并为 8 个钩子入口，源码级证据仍按下文分项记录）。
+核验基线（最近）：`@deepseek-ai/dsh@0.3.0-rc.4`（next）、`@earendil-works/pi-ai@1.10.0`、`@sunjuntao/dsh-prompt-library@1.1.0`、`dsh-live-compact@1.1.22`、`dsh-ops@0.5.8`、`billion-context@0.1.219`、`fastctx@0.2.6`、`node-pty@1.2.0-beta.15`（核验日期 2026-12-17；原 13 个补丁分项均仍有效，未发现上游修复；同日合并为 8 个钩子入口，源码级证据仍按下文分项记录）；2026-12-18 在该基线新增 dsh-ops 第六分项 `compaction-command`（恢复官方手动 `/compact`，不改上游版本声明，详见下文第 17 条）。
 历史基线：`@deepseek-ai/dsh@0.2.2-rc.5`、`@earendil-works/pi-ai@1.5.2`、`@sunjuntao/dsh-prompt-library@1.0.0`、`dsh-live-compact@1.1.12`（核验日期 2026-11-22）。下文各节记录的版本、耗时与输出是当时证据，保留原文；当前状态以标注 2026-12-17 的补记为准。
 
 **核验方法**：把目标包的**纯净 npm 包**拉下来解压，与已装文件逐字 diff。这样才能区分两件容易混淆的事：
@@ -30,7 +30,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-subprocess-terminal-pid.mts` | `dsh-subprocess-local` | node-pty pid=0 与 conpty 兼容 |
 | `patch-iot-seams-memo.mts` | 自建 `dsh-plugin-iot-thinking` | 启动期 seam 探测移出主线程 |
 | `patch-dsh-live-compact.mts` | `dsh-live-compact` | `gate`（gate.js 的 `PRESET_IDS`）+ `spine-auto`（profile 的 `compaction-spine`）；支持 `--check` / `--only gate\|spine-auto` / `DSH_SPINE_AUTO=on` |
-| `patch-dsh-ops.mts` | `dsh-ops`（与 billion-context 活跃面） | `always-loaded` + `ptc-preset` + `resident` + `catalog-always-loaded` + `user-index-cbm`，顺序执行、失败隔离、滚动汇总；支持 `--check` / `--only=<分项>`。第三梯队串行，避开与 live-compact 写同一 profile 文件 |
+| `patch-dsh-ops.mts` | `dsh-ops`（与 billion-context 活跃面） | `always-loaded` + `ptc-preset` + `resident` + `catalog-always-loaded` + `user-index-cbm` + `compaction-command`，顺序执行、失败隔离、滚动汇总；支持 `--check` / `--only=<分项>`。第三梯队串行，避开与 live-compact 写同一 profile 文件 |
 
 调度顺序（`hooks/run-hooks.mts`）：`install-heal` 单独先行 → 其余 6 个独立插件钩子并行 → `patch-dsh-ops` 串行收尾。`patch-dsh-live-compact` 的 spine-auto 与 `patch-dsh-ops` 的 always-loaded 都可能重写 `cordis.patch.yml`，所以不能同批并行。
 
@@ -295,13 +295,28 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 测试：`tools/test-dsh-plugin-patches.mts` 16 pass / 0 fail，退出码 0。覆盖 gate：未打 `--check` 为 NEED(1) 且不改文件、仅跑 gate、应用（PATCH + 四个 id 在位 + 自检 OK + `gate=OK`）、幂等 SKIP(0)、备份不增加；spine-auto：添加 `auto:false` + `takeoverPresets:true`、幂等、修坏值（`auto true -> false`）、`DSH_SPINE_AUTO=on` 跳过、默认勾选只跑指定项。
 - 真机核对：部署后 `node patch-dsh-live-compact.mts --check` → `SKIP [gate] PRESET_IDS already has …`、`SKIP [spine-auto] auto:false already set, takeoverPresets:true kept`、`dsh-live-compact: gate=OK spine-auto=OK (check)`，exit 0。
 
-### 16. `patch-dsh-ops.mts`（合并原五个分项）
+### 16. `patch-dsh-ops.mts`（合并原五个分项；2026-12-18 增第六项 compaction-command）
 
 - 合并来源（顺序执行，每项独立成败，互不短路）：`always-loaded`（`cordis.patch.yml` 的 dsh-ops `ops-ptc.alwaysLoaded` 7 个 PTC API，含格式漂移与重复键/块体清理及 yaml 语法回滚）；`ptc-preset`（`ops-ptc.patch.yml` 四处本机化，写前解析、写后回验、失败回滚）；`resident`（`surface-lock.js` LOCK_ALWAYS_VISIBLE 补 fastctx 5 + bili 活跃 7、剪除失效 RETIRED 三名并保留其它名字）；`catalog-always-loaded`（publication/ptc.js catalog 模式三处兑现常驻）；`user-index-cbm`（`ops-tools.user.json` 补齐 16 条 codebase-memory 目录条目、保留用户定制并升至 v2）。
-- 使用：`node patch-dsh-ops.mts [--check] [--only=<always-loaded|ptc-preset|resident|catalog-always-loaded|user-index-cbm>]`。只读检查不改盘；未知分项名立即报错且不写盘。全部成功 exit 0，任一项 FAIL/需修则 exit 1；成功尾行集中列 `id=OK` 或 `（check）`。各分项仍尊重原环境变量逃生舱，公共 `DSH_HOME` / `DSH_PROFILE` / `DSH_BACKUP_DIR` 等保持兼容。
+- 使用：`node patch-dsh-ops.mts [--check] [--only=<always-loaded|ptc-preset|resident|catalog-always-loaded|user-index-cbm|compaction-command>]`。只读检查不改盘；未知分项名立即报错且不写盘。全部成功 exit 0，任一项 FAIL/需修则 exit 1；成功尾行集中列 `id=OK` 或 `（check）`。各分项仍尊重原环境变量逃生舱，公共 `DSH_HOME` / `DSH_PROFILE` / `DSH_BACKUP_DIR` 等保持兼容。
 - 失败隔离证据：`test-dsh-plugin-patches` 的 O1 用缺 cordis 夹具令 always-loaded FAIL，断言后续 user-index-cbm 仍成功 PATCH；O2 再跑时前者仍 FAIL、后者幂等 SKIP 且字节/备份数不变；O3 的 `--only=user-index-cbm --check` 只汇总该项；O4 未知 `--only` exit 1、不修改文件、不建备份。测试退出 0（16/16）。
 - ptc-preset 写入路径（真夹具）：取审计留存的纯净 `dsh-ops@0.5.8/package/presets/ops-ptc.patch.yml` 到临时路径，用临时备份目录并指定 `DSH_PTC_PRESET` / `DSH_PROFILE_DIR` / `DSH_BACKUP_DIR`（目标只写临时副本）。纯净 `--check` exit 1 并逐项列出缺口；apply exit 0，输出 `PATCH ops-ptc: bash 组（gitbash 执行器） + compaction auto:false + tool-ralph + workflow-ptc 引擎（Ralph 依赖）` 与备份；修后 `--check` 输出 `OK ops-ptc 已是本机形态`，exit 0；与已在本机生效的预设 `cmp -s` exit 0，两边 sha256 均为 `454e4f63a7b48be623dd80d22a3270f475cac57dd6df01d2a3e24607670dc2bf`。说明写入路径已由合并后代码实际跑通，而不只是对已打补丁文件返回 SKIP。
-- 真机核对（已部署）：`node patch-dsh-ops.mts --check` exit 0，五项依次 `SKIP [ops-al]`、`OK ops-ptc`、`SKIP [ops-resident]`、`SKIP [ops-catalog-al]`、`SKIP [ops-user-index-cbm]`，汇总 `always-loaded=OK ptc-preset=OK resident=OK catalog-always-loaded=OK user-index-cbm=OK (check)`。
+- 真机核对（2026-12-17 当时部署；现行六项见第 17 条）：`node patch-dsh-ops.mts --check` exit 0，五项依次 `SKIP [ops-al]`、`OK ops-ptc`、`SKIP [ops-resident]`、`SKIP [ops-catalog-al]`、`SKIP [ops-user-index-cbm]`，汇总 `always-loaded=OK ptc-preset=OK resident=OK catalog-always-loaded=OK user-index-cbm=OK (check)`。
+
+### 17. compaction-command（2026-12-18 新增启动期补丁：恢复官方手动 `/compact`）
+
+- 症状：OPS (PTC) 会话不再识别/执行 DSH 原生手动 `/compact`；已装 `dsh-ops/presets/ops-ptc.patch.yml:88-107` 本来含完整 `compaction` 组，故障不在 YAML 缺配置。
+- 根因（`dsh-ops@0.5.8`）：`lib/presets/ops-ptc/register.js:47` 的 `COMPACT_PLUGIN_KEEP` 漏了 `compaction`，生产 `registerOpsPtcPreset → inject(agentPresets) → activate()` 在 529–530 行按名单过滤顶层插件，整组 `compaction-basic`、`command-compact`、`tool-result-pruner` 被丢弃；官方 `dsh-command-compact/src/index.ts:13,68` 同时注入 `commands` 与 `compaction`，缺组则命令根本未注册。
+- 做法（仅本地补丁）：`hooks/patch-dsh-ops.mts` 新增第六子补丁 `compaction-command`（label `ops-compaction`），只匹配 `register.js` 唯一原始文档块+导出常量，恢复为唯一规范块。名单按原始顺序为 `persona`, `agent-instructions`, `time-context`, `compaction`, `delegation`, `tool-registry-ptc`；邻近注释删除“仍丢弃 compaction”的矛盾说法，加 `[ops-compaction]` 本机说明。未改 `ops-ptc.patch.yml`、版本声明、其它插件补丁或业务函数。
+- 组配置不改（真机注册定义实证）：`compaction-basic`：`auto:false`, `thresholdRatio:0.85`；`command-compact` 注册；`tool-result-pruner`：`thresholdChars:8192`, `headChars:4096`, `tailChars:1024`。整组保留会启用原组自带结果裁剪器，这是恢复官方面板的已知副作用；不开启自动压缩。
+- 幂等与漂移：只有唯一规范块（且 marker 唯一）→ `SKIP` exit 0；只有唯一完整原始块且无 marker → `--check` 报 `NEED` exit 1（不改盘），apply 才写。上游注释漂移、手工只改代码、仅有 marker、重复规范块均 `FAIL [ops-compaction]` exit 1，不猜测、不插入、不写盘。
+- 写纪律与硬链接：部署前目标 `register.js` 24,711 B，`nlink=2`，硬链接对端是 pnpm store 的 `v11/files/ff/f82…82d`；用 `copyFileSync` 建独立备份（核对读回逐字节相同且拒绝覆盖同名备份），规范文本先写同目录新临时文件 `flag:"wx"`，再 `renameSync(tmp, target)` 原子替换安装目录项，回读不符才从备份恢复。禁止原地截断/重装，避免改写 store 原件或抹掉其它本机补丁。
+- 环境/入口：`DSH_OPS_REGISTER` 覆盖目标（测试隔离）；`DSH_BACKUP_DIR` 隔离备份。`node patch-dsh-ops.mts [--check] [--only=compaction-command]`；常驻启动由 `run-hooks.mts` 的 `patch-dsh-ops.mts` 末梯队自动重打，`npm install -g` 或升级覆盖后也能自修（若上游改注释/结构则锚点失配 FAIL，须重审）。
+- 自检矩阵：`tools/test-ops-compaction.mts` 17 pass / 0 fail（RED 时旧入口 3 pass / 14 fail，因为未知 `--only compaction-command`）：真实原始块夹具与 ESM 动态求值、原始五项基线、`--check` 只读、独立备份精确原名/hash、模拟 store 硬链接对端字节不变而 target 独立替换、marker+名单唯一、邻接哨兵保留、二次 apply/check `SKIP` 且字节与备份数不变、目标缺失 `SKIP`、marker 半补丁/手工只改名单/上游漂移/重复规范块均 FAIL 不写。`test-dsh-plugin-patches` O1 改为默认入口汇总含第六项 `compaction-command=OK`，仍 16/16。全仓 typecheck exit 0；`run-tests` 当前 9 文件 / 120 项全过（仓库 exit 0，运行时副本 exit 0）。
+- 真机磁盘（已部署、已应用；2026-12-18 01:05:46 上海时间）：`run-hooks.mts` → `hooks: 8/8 ok in 72ms` exit 0，`dsh-ops: always-loaded=OK ptc-preset=OK resident=OK catalog-always-loaded=OK user-index-cbm=OK compaction-command=OK`，完整 `DSH_HOOKS_RESULT ok=true`。改前 `register.js` SHA-256 `57605b3902c9a9bc1caafdd50ab5da19f709f0b039f3b9ccf83f6fb86f92d06b` / MD5 `b2a61b7ecef8606336dd14e1437b78c2`；改后 25,054 B、SHA-256 `0347fd412749a5426526ace82d73d54211f27547f15cb20530530e7ae9480997`、MD5 `ffca36a40c4dfe808a4396070339e997`、`nlink=1`；备份 `C:/Users/11/.dsh/launcher-backups/dsh-ops-0.5.8-register.js.bak-20261217T170546662Z-pre-ops-compaction`（独立 `nlink=1`、24,711 B，SHA-256/MD5 等于改前）。store 对端仍为改前 SHA-256、24,711 B、原 inode、`nlink` 2→1（与安装项解除硬链接），内容未被原地改写。`--check` 再跑 `SKIP [ops-compaction] … canonical patched form verified`、`compaction-command=OK (check)` exit 0。
+- 离线新鲜 Node 真模块注册：`registerOpsPtcPreset` 捕获实际传入 `registry.register` 的定义：顶层恰 6 个且顺序 `persona`, `agent-instructions`, `time-context`, `compaction`, `delegation`, `tool-registry-ptc`；`compaction` 是完整 `cordis:group`（`group:true`, `isolate:{compaction:true,toolResultPruner:true}`），组内 3 项及上述配置逐项正确；无警告、无 `PTC tool row is missing`、返回可调用 release function（调用计数 1）。旧导出辅助 `compactPresetPlugins()` 用独立 `COMPACT_PRESET_ROWS`，全包 JS 仅定义无生产调用；生产只走 `activate()`，因此未盲改该辅助：它仍只返回 `persona/agent-instructions/time-context/tool-registry-ptc`，不代表生产注册结果。`dsh --profile web --dump-config > temp 2>err` exit 0、2153 行、stderr 空（补充装配检查，不代替注册定义验证）。上游 npm 包未随附可运行 tests，无法声称跑过上游测试。
+- 未验收边界：截至记录时网关进程 PID 8356（启动 2026-12-18 00:36:27 上海时间）仍在运行旧 ESM 模块；未擅自重启/结束它，未在用户会话调用 `/compact`。当前结论仅是“磁盘已改且离线真实模块注册验证通过”，不是“运行中线上命令已验证”。需用户重启 DSH 后，在一次性 `ops-ptc` 会话先测空会话提示 `No compactable history yet.`，再有历史会话测无参 `/compact` 成功摘要并检查与 billion-context 并存行为。
+- 回滚/失效判据：恢复上述独立备份哈希并重启（不会恢复已压缩会话历史）；不要用重装/升级修复，会覆盖本地补丁。若新会话仍不识别 `/compact` → 查运行进程启动时间、dsh-ops 是否 active、`run-hooks-last.log` 与本分项 SKIP/NEED、是否真正注册完整组；若出现新警告/缺 PTC 行或旧五项回归变红，按日志回滚该文件。上游正式版本自带修复后迁移并退役此子补丁。
 
 ### 调度、部署与回归（2026-12-17）
 
@@ -340,7 +355,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 ### D. 失败传播、测试与类型门禁
 - `run-hooks.mts`：缺失 hook 不再算 skip/成功；全部 8 个结果含 `missing/code/ms/summary`，末行 `DSH_HOOKS_RESULT <json>`；失败打印完整诊断（不再仅首行+160字符尾巴），原始捕获写 `launcher-backups/run-hooks-last.log`。非零数字或 `run()` 返回非数字均失败；未发现模块/无导出均错误。
 - `deploy.cmd`：备份或复制失败立即 `exit /b 1` 并最终汇总 FAILED；缺源文件/无法退休旧 hook 也失败，不再打印 [fail] 后仍 exit 0。纯 ASCII + CRLF 保留。
-- 测试：五个旧矩阵与两个新矩阵改用 `mkdtempSync` 独占目录并退出清理，避免并行测试互删；`tools/test-boot-architecture.mts` 13 项、`tools/test-launcher-update.mts` 8 项；`tools/run-tests.mts` 并行发现全部矩阵，当前 8 文件/103 项通过。
+- 测试：五个旧矩阵与两个新矩阵改用 `mkdtempSync` 独占目录并退出清理，避免并行测试互删；`tools/test-boot-architecture.mts` 13 项、`tools/test-launcher-update.mts` 8 项；`tools/run-tests.mts` 并行发现全部矩阵；2026-12-18 新增 `test-ops-compaction.mts` 17 项后，仓库与运行时副本均 9 文件/120 项通过。
 - 类型：新增 `package.json`（private，devDependencies 仅 typescript 5.9 与 @types/node；不运行时依赖）、`package-lock.json`、`tsconfig.json`、`npm run typecheck`。`erasableSyntaxOnly` + `verbatimModuleSyntax` 保证 Node type-stripping 可运行；共享原语/新测试边界已注解。历史脚本仍是 JS 风格，故本轮是渐进基线：strict/noImplicitAny/strictNullChecks 暂关闭，不是“全仓严格类型已达标”；后续逐文件开启，CI 可先跑 typecheck 与独立于本机 profile 的测试。
 
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）

@@ -14,7 +14,7 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 | `launcher/dsh-web-version.mts` | 版本探测：Node 24 原生 `fetch` + 每通道 TTL 缓存（默认 6h）；过期刷新，断网回退陈旧缓存，stdout 只输出版本 | `%USERPROFILE%\.dsh\` |
 | `hooks/*.mts` | 8 个启动期补丁钩子（1 个安装自愈 + 7 个插件级补丁；一个插件一个入口）；每个导出可导入的 `run(argv)`，也可独立运行；`run-hooks.mts` 是单 Node 进程调度器，`lib-atomic.mts` 提供共享参数/文本原语与跨进程锁 | `%USERPROFILE%\.dsh\` |
 | `tools/verify-launcher-channel.mts` | 干跑验证：沙箱副本 + 副作用替换，验证启动器三个分支 | `%USERPROFILE%\.dsh\` |
-| `tools/test-*.mts`（8 个矩阵）+ `tools/run-tests.mts` | 并行编排全部矩阵：插件合并入口、安装自愈、ops 四项、启动架构/锁、原生版本缓存；每个测试使用独立 `mkdtemp` 夹具 | `%USERPROFILE%\.dsh\` |
+| `tools/test-*.mts`（9 个矩阵）+ `tools/run-tests.mts` | 并行编排全部矩阵：插件合并入口、安装自愈、ops 五项、启动架构/锁、原生版本缓存；每个测试使用独立 `mkdtemp` 夹具 | `%USERPROFILE%\.dsh\` |
 | `retired/*.mts` | 已停止调用的脚本（含 2026-12-17 合并前的 7 个分项钩子；保留供追溯/回归，不部署）；运行位置的旧副本由 `deploy.cmd` 自动移入 `%USERPROFILE%\.dsh\launcher-backups\retired\` | — |
 | `PATCHES.md` | 补丁台账：每条修什么、证据、复验命令、失效判据 | — |
 
@@ -27,9 +27,10 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 2. `node run-hooks.mts` 在**一个 Node 进程**中动态导入并运行 **8 个钩子 = 1 个安装自愈 + 7 个插件级补丁**。三梯队保持：`install-heal` 单独先跑 → 6 个目标互斥入口并行 → `dsh-ops` 收尾。2026-12-18 本机实测 `hooks: 8/8 ok in 65ms`（旧多进程中位 568ms）。缺件、导入失败或 `run()` 未返回数字均为 FAIL；末行 `DSH_HOOKS_RESULT {...}`，完整原始输出覆盖写入 `launcher-backups/run-hooks-last.log`；失败只告警不阻塞启动，但调度器非零退出。
    - `install-heal` 现在是**离线优先**：全局树缺包时先 `--offline --dry-run` 判定缓存够不够（约 7.5s，不写盘），够就纯缓存重装（实测 672 包 27s，不发网络请求），不够或没修好才回退在线 `--force`。断网也能自修。
    - `patch-dsh-live-compact` 是一个插件一个补丁的入口，内含 `gate`（改 `gate.js` 的 `PRESET_IDS`，让 live-compact 接管自建预设）与 `spine-auto`（profile 的 `compaction-spine` 保持 `auto: false` + `takeoverPresets: true`）。两项失败隔离，可 `--only gate|spine-auto`，`--check` 只读；`DSH_SPINE_AUTO=on` 跳过 spine-auto。
-   - `patch-dsh-ops` 是 dsh-ops 的唯一入口，顺序分项执行：`always-loaded`（常驻 7 个 PTC API）→ `ptc-preset`（`ops-ptc` 预设四处本机化）→ `resident`（surface lock 常驻名单）→ `catalog-always-loaded`（catalog 模式兑现常驻）→ `user-index-cbm`（补齐 16 条 codebase-memory 目录条目）。一项失败不短路后续项，最终汇总，可 `--only=<分项>` 或 `--check`。
+   - `patch-dsh-ops` 是 dsh-ops 的唯一入口，顺序分项执行：`always-loaded`（常驻 7 个 PTC API）→ `ptc-preset`（`ops-ptc` 预设四处本机化）→ `resident`（surface lock 常驻名单）→ `catalog-always-loaded`（catalog 模式兑现常驻）→ `user-index-cbm`（补齐 16 条 codebase-memory 目录条目）→ `compaction-command`（恢复宿主 `compaction` 组注册与官方 `/compact`）。一项失败不短路后续项，最终汇总，可 `--only=<分项>` 或 `--check`。
    - `patch-dsh-ops` 的 `ptc-preset` 分项把 `ops-ptc` 预设片段本机化（四处）：Windows 上补回官方 `bash`（`isolate.shell` 组 + `dsh-gitbash-shell/shell`，否则该预设只有 pwsh）、`compaction-basic` 显式 `auto: false` + `thresholdRatio: 0.85` 交棒 live-compact/bili（配套：`patch-dsh-live-compact` 的 `gate` 已把 `mcp-opt` / `ops-ptc` 等加入 `PRESET_IDS`）、delegation 组补 `tool-ralph`（`subagentProvider: spawn`、`maxRounds: 64`）、启用 `workflow-ptc` 作为 Ralph 的 `workflowEngine` 提供者（`tool-workflow` 仍 disabled）。`DSH_PTC_ALIGN=off` 可只补 bash。
    - `patch-dsh-ops` 的 `resident` 分项让 ops-ptc 的 surface lock 常驻 fastctx 5 个 + billion-context 活跃 7 个（`compress` / `decompress` / `search_context` / `acp_status` / `acp_cache` / `absorb` / `acp_read_original_image`），并剪掉旧版误注入、当前未注册的 `acp_retire` / `acp_restore` / `acp_rewrite`；其他自定义名字保留。改的是启动时加载的模块，需重启 DSH 才在新会话生效。
+   - `patch-dsh-ops` 的 `compaction-command`（2026-12-18）只维护已装 `dsh-ops/lib/presets/ops-ptc/register.js` 的 `COMPACT_PLUGIN_KEEP`：把完整原始 `compaction` 组按序放回 `time-context` 与 `delegation` 之间，同步注释不再声称丢弃它。沿用 `ops-ptc.patch.yml` 原组：`compaction-basic` 仍 `auto:false`、`thresholdRatio:0.85`，恢复原生 `/compact`、压缩后端与原 `tool-result-pruner`（已知副作用，阈值/头尾不改），不开启自动压缩。只接受唯一原始块或唯一规范块；改后 `SKIP`，半补丁或上游注释漂移 `FAIL` 不动盘。备份独立、临时文件原子替换，不原地改写 pnpm store 硬链接对端。`DSH_OPS_REGISTER` 可覆盖测试目标，`--only=compaction-command` 可单查/单跑；真实命令需重启 DSH 后在一次性会话验证。
    - 另有一项 bili 降噪设置**不在钩子里**：`if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"`（写在启动器里）。环境变量必须进 dsh 进程，而钩子是子进程、改不了父进程 env；`~/.dsh/.env` 也不被 dsh 读取（见 [PATCHES.md](PATCHES.md) 第 8 条）。
 3. `start "DSH-Web" node dsh-web-boot.mts`：引导器**直连** `node …/@deepseek-ai/dsh/lib/bin.js --profile web --no-open`（省掉 `bash -lc` 的 356ms login shell 与 npm shim；入口找不到才回退 bash）。dsh 只认带 token 的登录 URL，裸 `http://127.0.0.1:3080` 必然 401，所以由引导器抓 URL → 写 `last-url.txt` → 开浏览器（单一 opener，避免重复标签页）。
 
@@ -45,14 +46,14 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 
 ```bash
 npm run typecheck                            # tsc --noEmit（渐进基线，见 README 性能与架构）
-node tools\run-tests.mts                     # 自动发现并并行运行全部 8 个矩阵，逐文件保留完整失败输出
+node tools\run-tests.mts                     # 自动发现并并行运行全部 9 个矩阵，逐文件保留完整失败输出
 DSH_LAUNCHER=D:/git/dsh-launcher-kit/launcher/DSH-Web-Launcher.cmd node tools\verify-launcher-channel.mts
                                              # 部署前验证仓库启动器；部署后省略 DSH_LAUNCHER 验证桌面副本 —— 10 项
 ```
 
 验证器把启动器复制到临时目录，用规则替换原生探测/回退 `npm view`、`npm install`、cache 探测、`start`、补丁钩子与 `pause`，再真跑 `cmd.exe`。10 项断言覆盖更新、跳过、换通道、原生+回退接线、快路径、单调度器、纯 ASCII、无碎片命令、无真实副作用。
 
-`node tools\run-tests.mts` 当前 8 个文件、103 项断言全部通过；`test-boot-architecture` 13 项含缺件/坏返回、超时锁、真实双写者并发；`test-launcher-update` 8 项用本机回环 registry 验证 TTL/刷新/断网回退，不访问公网；其余为插件补丁矩阵与自愈分支。测试只在 `mkdtemp` 夹具中写，退出时清理。
+`node tools\run-tests.mts` 当前 9 个文件、120 项断言全部通过；`test-boot-architecture` 13 项含缺件/坏返回、超时锁、真实双写者并发；`test-launcher-update` 8 项用本机回环 registry 验证 TTL/刷新/断网回退，不访问公网；其余为插件补丁矩阵与自愈分支；`test-ops-compaction` 17 项含真实原始块/动态 ESM 导入、硬链接 pnpm store 对端保护、独立备份与半补丁拒绝。测试只在 `mkdtemp` 夹具中写，退出时清理。
 
 ## 性能与架构（2026-12-18）
 
