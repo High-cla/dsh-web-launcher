@@ -1,4 +1,4 @@
-// test-ops-user-index-cbm.mts — patch-ops-user-index-cbm.mts 的自检矩阵。
+// test-ops-user-index-cbm.mts — patch-dsh-ops.mts --only=user-index-cbm 的自检矩阵（2026-12-17 合并）。
 // 在临时 ops-tools.user.json 夹具上跑真实钩子进程，断言退出码 + JSON 结构 + 同 id 不覆盖 + 备份；不碰真实 ~/.dsh。
 // 用法：node tools/test-ops-user-index-cbm.mts
 import { execFileSync } from 'node:child_process'
@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-ops-user-index-cbm.mts')
-const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-ops-user-index-cbm.mts')
+const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
+const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
 const W = join(tmpdir(), 'ops-user-index-cbm-test')
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })
@@ -30,7 +30,7 @@ function check(name, cond, detail) {
 function run(file, args) {
   const env = { ...process.env, DSH_OPS_USER_INDEX: file, DSH_BACKUP_DIR: BACKUPS }
   try {
-    const out = execFileSync(process.execPath, [HOOK, ...(args ?? [])], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const out = execFileSync(process.execPath, [HOOK, '--only=user-index-cbm', ...(args ?? [])], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     return { code: 0, out }
   } catch (error) {
     return { code: error.status ?? 1, out: String(error.stdout ?? '') + String(error.stderr ?? '') }

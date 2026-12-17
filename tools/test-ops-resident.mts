@@ -1,4 +1,4 @@
-// test-ops-resident.mts — patch-ops-resident-fastctx-run.mts 的自检矩阵。
+// test-ops-resident.mts — patch-dsh-ops.mts --only=resident 的自检矩阵。
 // 每个用例在临时 surface-lock.js 副本上跑真实钩子进程，断言退出码 + 名单结果 + 备份；不碰真实 profile。
 // 用法：node tools/test-ops-resident.mts
 import { execFileSync } from 'node:child_process'
@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-ops-resident-fastctx-run.mts')
-const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-ops-resident-fastctx-run.mts')
+const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
+const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
 const W = join(tmpdir(), 'ops-resident-test')
 rmSync(W, { recursive: true, force: true })
 mkdirSync(W, { recursive: true })
@@ -32,7 +32,7 @@ function check(name, cond, detail) {
 function run(file, args) {
   const env = { ...process.env, DSH_OPS_SURFACE_LOCK: file, DSH_BACKUP_DIR: BACKUPS }
   try {
-    const out = execFileSync(process.execPath, [HOOK, ...(args ?? [])], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const out = execFileSync(process.execPath, [HOOK, '--only=resident', ...(args ?? [])], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     return { code: 0, out }
   } catch (error) {
     return { code: error.status ?? 1, out: String(error.stdout ?? '') + String(error.stderr ?? '') }

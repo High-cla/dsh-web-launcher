@@ -8,23 +8,21 @@ import { join } from 'node:path'
 
 const DSH_HOME = process.env.DSH_HOME || join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
 
-// 第一梯队: 会重装的、必须在其它钩子之前。
+// 调度单位是一个插件一个补丁（2026-12-17 合并）。同一插件的多个修复在各自补丁内分项执行。
+// 第一梯队: 安装树自愈会重装全局 dsh，必须先跑，避免擦掉其它钩子刚打的补丁。
 const FIRST = ['patch-dsh-install-heal']
-// 第二梯队: 互不触碰同一文件，可完全并行。
+// 第二梯队: 目标互不相交，可完全并行。dsh-live-compact 的 gate 改包文件、spine-auto 改 profile。
 const REST = [
   'dsh-agua-patch',
   'patch-prompt-library-source-kind',
   'patch-pi-ai-output-clamp',
   'patch-subprocess-terminal-pid',
-  'patch-live-compact-gate',
-  'patch-live-compact-auto-off',
+  'patch-dsh-live-compact',
   'patch-iot-seams-memo',
-  'patch-ptc-preset',
-  'patch-ops-always-loaded',
-  'patch-ops-resident-fastctx-run',
-  'patch-ops-catalog-always-loaded',
-  'patch-ops-user-index-cbm',
 ]
+// 第三梯队: dsh-ops 的 always-loaded 也会改 profile/cordis.patch.yml；与 dsh-live-compact 的
+// spine-auto 共用该文件，必须等它结束再写，否则两个重写者会互相覆盖对方的修改。
+const AFTER = ['patch-dsh-ops']
 
 function runOne(name) {
   const file = join(DSH_HOME, name + '.mts')
@@ -55,7 +53,9 @@ const t0 = Date.now()
 const first = []
 for (const name of FIRST) first.push(await runOne(name))
 const rest = await Promise.all(REST.map((name) => runOne(name)))
-const results = [...first, ...rest]
+const after = []
+for (const name of AFTER) after.push(await runOne(name))
+const results = [...first, ...rest, ...after]
 report(results)
 const failed = results.filter((r) => !r.missing && r.code !== 0)
 const okCount = results.filter((r) => !r.missing && r.code === 0).length

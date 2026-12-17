@@ -1,6 +1,6 @@
 # 补丁台账
 
-核验基线（最近）：`@deepseek-ai/dsh@0.3.0-rc.4`（next）、`@earendil-works/pi-ai@1.10.0`、`@sunjuntao/dsh-prompt-library@1.1.0`、`dsh-live-compact@1.1.22`、`dsh-ops@0.5.8`、`billion-context@0.1.219`、`fastctx@0.2.6`、`node-pty@1.2.0-beta.15`（核验日期 2026-12-17；13 个补丁均仍有效，未发现上游修复）。
+核验基线（最近）：`@deepseek-ai/dsh@0.3.0-rc.4`（next）、`@earendil-works/pi-ai@1.10.0`、`@sunjuntao/dsh-prompt-library@1.1.0`、`dsh-live-compact@1.1.22`、`dsh-ops@0.5.8`、`billion-context@0.1.219`、`fastctx@0.2.6`、`node-pty@1.2.0-beta.15`（核验日期 2026-12-17；原 13 个补丁分项均仍有效，未发现上游修复；同日合并为 8 个钩子入口，源码级证据仍按下文分项记录）。
 历史基线：`@deepseek-ai/dsh@0.2.2-rc.5`、`@earendil-works/pi-ai@1.5.2`、`@sunjuntao/dsh-prompt-library@1.0.0`、`dsh-live-compact@1.1.12`（核验日期 2026-11-22）。下文各节记录的版本、耗时与输出是当时证据，保留原文；当前状态以标注 2026-12-17 的补记为准。
 
 **核验方法**：把目标包的**纯净 npm 包**拉下来解压，与已装文件逐字 diff。这样才能区分两件容易混淆的事：
@@ -17,7 +17,26 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 
 > npm 是原生 Windows 程序：`--pack-destination` 必须给 `C:/...` 形式，给 MSYS 的 `/tmp/...` 会以 `C:\tmp\...` 解析并以 ENOENT 失败。
 
-## 保留（13 个补丁钩子，2026-11-29 起由 `run-hooks.mts` 统一并行调用）
+## 现行（2026-12-17 起：8 个启动期钩子 = 1 个安装自愈 + 7 个插件级补丁）
+
+一个插件一个启动入口；原来的 13 个钩子脚本中，dsh-ops 的 5 个与 dsh-live-compact 的 2 个已分别合并到 `patch-dsh-ops.mts` / `patch-dsh-live-compact.mts`，其余 6 个本来就是独立插件或安装自愈。旧脚本源移入 `retired/`，运行时旧副本由 `deploy.cmd` 归档到 `launcher-backups/retired/`，不再被调度。
+
+| 钩子 | 覆盖的插件/职责 | 分项或说明 |
+|---|---|---|
+| `patch-dsh-install-heal.mts` | DSH 全局安装树自愈 | 保持第一梯队先跑（整树重装会擦掉其它补丁）；离线优先，仍可 `--check` |
+| `dsh-agua-patch.mts` | dsh-llm-pi-ai | 显式 `user-agent` 被 `attributionHeaders()` 覆盖 |
+| `patch-prompt-library-source-kind.mts` | `@sunjuntao/dsh-prompt-library` | 写合规的 `source.kind` 过 V4 准入 |
+| `patch-pi-ai-output-clamp.mts` | `@earendil-works/pi-ai` | 输出预算不塌成 1/16 |
+| `patch-subprocess-terminal-pid.mts` | `dsh-subprocess-local` | node-pty pid=0 与 conpty 兼容 |
+| `patch-iot-seams-memo.mts` | 自建 `dsh-plugin-iot-thinking` | 启动期 seam 探测移出主线程 |
+| `patch-dsh-live-compact.mts` | `dsh-live-compact` | `gate`（gate.js 的 `PRESET_IDS`）+ `spine-auto`（profile 的 `compaction-spine`）；支持 `--check` / `--only gate\|spine-auto` / `DSH_SPINE_AUTO=on` |
+| `patch-dsh-ops.mts` | `dsh-ops`（与 billion-context 活跃面） | `always-loaded` + `ptc-preset` + `resident` + `catalog-always-loaded` + `user-index-cbm`，顺序执行、失败隔离、滚动汇总；支持 `--check` / `--only=<分项>`。第三梯队串行，避开与 live-compact 写同一 profile 文件 |
+
+调度顺序（`hooks/run-hooks.mts`）：`install-heal` 单独先行 → 其余 6 个独立插件钩子并行 → `patch-dsh-ops` 串行收尾。`patch-dsh-live-compact` 的 spine-auto 与 `patch-dsh-ops` 的 always-loaded 都可能重写 `cordis.patch.yml`，所以不能同批并行。
+
+### 原 13 个分项脚本清单（历史与迁移索引；其中 7 个已合并并退役）
+
+> 以下旧脚本名只用于追溯当时证据与合并映射，不再是 `hooks/` 中的活动文件。仍生效的 6 个保留脚本是上表前六项；`patch-live-compact-gate` / `patch-live-compact-auto-off` → `patch-dsh-live-compact.mts`，`patch-ptc-preset` / `patch-ops-always-loaded` / `patch-ops-resident-fastctx-run` / `patch-ops-catalog-always-loaded` / `patch-ops-user-index-cbm` → `patch-dsh-ops.mts`。
 
 | 钩子 | 修什么 | 目标文件 | 纯净包状态 |
 |---|---|---|---|
@@ -264,6 +283,32 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 生效与验证（2026-12-15）：`node --check` hook/run-hooks exit 0；apply 输出 `PATCH [ops-user-index-cbm] added 16 entries …`（备份 `ops-tools.user.json.pre-ops-user-index-cbm-20261215T111322Z`）；再次运行与 `--check` 均 `SKIP`；`parseToolIndex` 得 user 64 条（48 host + 16 cbm），与 bundled 17 条无 clash、无 dup id/target；全部 `mcp__codebase_memory__*` target 正确。需重启 DSH 让目录索引重新加载。
 - 失效判据：向导重写后新会话仍找不到 cbm 目录条目 → 检查 `run-hooks.mts` REST 是否包含 `patch-ops-user-index-cbm`，以及目标 JSON 是否仍为 v2 结构。
 - 自检护栏（2026-12-17 新增）：`node tools/test-ops-user-index-cbm.mts` → 12 pass / 0 fail（exit 0；旧钩子本已通过，属回归护栏）。用 DSH_OPS_USER_INDEX 指向临时 JSON、DSH_BACKUP_DIR 指向临时备份目录，断言缺目标 SKIP、非法 JSON/非数组 tools/缺 version 时 FAIL 且字节不动、--check NEED 不写盘、apply 保留原条目与顺序并追加 16 条 host（id/kind/target=mcp__codebase_memory__*）、version 2、备份 +1 且临时文件清理、幂等 SKIP、同 id 用户定制条目不覆盖不重复只补 15、v1 升 v2 并补齐。根目录与运行时 `~/.dsh/` 副本均通过。
+
+## 插件级合并（2026-12-17：一个插件一个补丁）
+
+目标：按插件归并启动期补丁，而不是按每个修复点各起一个 node 进程；保留原有幂等、备份、失败隔离与自愈语义。一个插件一个入口，安装自愈仍是独立且最先执行的一步。
+
+### 15. `patch-dsh-live-compact.mts`（合并原 gate + spine-auto 两项）
+
+- 合并来源：`patch-live-compact-gate.mts`（改 profile 内 `dsh-live-compact/gate.js` 的 `PRESET_IDS`，补 `mcp-opt` / `preset-mcp-opt` / `ops-ptc` / `preset-ops-ptc`）与 `patch-live-compact-auto-off.mts`（profile 的 `compaction-spine` 为 `auto: false` + `takeoverPresets: true`）。两项治理的是同一插件，故合为一个入口；旧源脚本移入 `retired/`。
+- 执行：gate 先于 spine-auto；每项独立捕获错误并继续，最后逐项汇总 `gate=OK|NEED|FAIL`、`spine-auto=OK|NEED|FAIL`，任一未完成或失败则 exit 1。`--check` 只读；`--only gate` 或 `--only spine-auto` 可单选；`DSH_SPINE_AUTO=on` 只跳过 spine-auto。gate 仍保留动态 `rewritePresetConfig` 自检与失败回滚，spine-auto 仍保留文本块原位修复、备份与回读。
+- 测试：`tools/test-dsh-plugin-patches.mts` 16 pass / 0 fail，退出码 0。覆盖 gate：未打 `--check` 为 NEED(1) 且不改文件、仅跑 gate、应用（PATCH + 四个 id 在位 + 自检 OK + `gate=OK`）、幂等 SKIP(0)、备份不增加；spine-auto：添加 `auto:false` + `takeoverPresets:true`、幂等、修坏值（`auto true -> false`）、`DSH_SPINE_AUTO=on` 跳过、默认勾选只跑指定项。
+- 真机核对：部署后 `node patch-dsh-live-compact.mts --check` → `SKIP [gate] PRESET_IDS already has …`、`SKIP [spine-auto] auto:false already set, takeoverPresets:true kept`、`dsh-live-compact: gate=OK spine-auto=OK (check)`，exit 0。
+
+### 16. `patch-dsh-ops.mts`（合并原五个分项）
+
+- 合并来源（顺序执行，每项独立成败，互不短路）：`always-loaded`（`cordis.patch.yml` 的 dsh-ops `ops-ptc.alwaysLoaded` 7 个 PTC API，含格式漂移与重复键/块体清理及 yaml 语法回滚）；`ptc-preset`（`ops-ptc.patch.yml` 四处本机化，写前解析、写后回验、失败回滚）；`resident`（`surface-lock.js` LOCK_ALWAYS_VISIBLE 补 fastctx 5 + bili 活跃 7、剪除失效 RETIRED 三名并保留其它名字）；`catalog-always-loaded`（publication/ptc.js catalog 模式三处兑现常驻）；`user-index-cbm`（`ops-tools.user.json` 补齐 16 条 codebase-memory 目录条目、保留用户定制并升至 v2）。
+- 使用：`node patch-dsh-ops.mts [--check] [--only=<always-loaded|ptc-preset|resident|catalog-always-loaded|user-index-cbm>]`。只读检查不改盘；未知分项名立即报错且不写盘。全部成功 exit 0，任一项 FAIL/需修则 exit 1；成功尾行集中列 `id=OK` 或 `（check）`。各分项仍尊重原环境变量逃生舱，公共 `DSH_HOME` / `DSH_PROFILE` / `DSH_BACKUP_DIR` 等保持兼容。
+- 失败隔离证据：`test-dsh-plugin-patches` 的 O1 用缺 cordis 夹具令 always-loaded FAIL，断言后续 user-index-cbm 仍成功 PATCH；O2 再跑时前者仍 FAIL、后者幂等 SKIP 且字节/备份数不变；O3 的 `--only=user-index-cbm --check` 只汇总该项；O4 未知 `--only` exit 1、不修改文件、不建备份。测试退出 0（16/16）。
+- ptc-preset 写入路径（真夹具）：取审计留存的纯净 `dsh-ops@0.5.8/package/presets/ops-ptc.patch.yml` 到临时路径，用临时备份目录并指定 `DSH_PTC_PRESET` / `DSH_PROFILE_DIR` / `DSH_BACKUP_DIR`（目标只写临时副本）。纯净 `--check` exit 1 并逐项列出缺口；apply exit 0，输出 `PATCH ops-ptc: bash 组（gitbash 执行器） + compaction auto:false + tool-ralph + workflow-ptc 引擎（Ralph 依赖）` 与备份；修后 `--check` 输出 `OK ops-ptc 已是本机形态`，exit 0；与已在本机生效的预设 `cmp -s` exit 0，两边 sha256 均为 `454e4f63a7b48be623dd80d22a3270f475cac57dd6df01d2a3e24607670dc2bf`。说明写入路径已由合并后代码实际跑通，而不只是对已打补丁文件返回 SKIP。
+- 真机核对（已部署）：`node patch-dsh-ops.mts --check` exit 0，五项依次 `SKIP [ops-al]`、`OK ops-ptc`、`SKIP [ops-resident]`、`SKIP [ops-catalog-al]`、`SKIP [ops-user-index-cbm]`，汇总 `always-loaded=OK ptc-preset=OK resident=OK catalog-always-loaded=OK user-index-cbm=OK (check)`。
+
+### 调度、部署与回归（2026-12-17）
+
+- `hooks/run-hooks.mts`：`FIRST=[patch-dsh-install-heal]` → `Promise.all(REST 6 个)` → 串行 `AFTER=[patch-dsh-ops]`。`patch-dsh-live-compact` 的 spine-auto 与 `patch-dsh-ops` 的 always-loaded 都写 profile 的 `cordis.patch.yml`，放在不同梯队避免丢写。实测部署后 `node C:/Users/11/.dsh/run-hooks.mts` → `hooks: 8/8 ok in 533ms`，exit 0。
+- `deploy.cmd`（纯 ASCII + CRLF）部署活动 hooks；七个旧分项脚本不再位于 `hooks/`，旧运行时副本自动 move 到 `launcher-backups/retired/<name>.pre-merge-<TS>`。本轮实际运行 cmd 部署 exit 0，核对八份活动钩子与测试副本 `cmp -s` 全为 0，运行时根下七个旧脚本均不存在，归档文件可在 `launcher-backups/retired/` 查到。
+- 回归：部署后的 `C:/Users/11/.dsh/` 运行时副本直接运行：`test-dsh-plugin-patches` 16/0、`test-ops-always-loaded` 21/0、`test-ops-resident` 13/0、`test-ops-catalog-always-loaded` 9/0、`test-ops-user-index-cbm` 12/0、`test-install-heal` 8/8、`verify-launcher-channel` 10/10，全部 exit 0。合并时旧测试入口改指 `patch-dsh-ops.mts --only=<分项>`，原分项行为断言保留。
+- 失效判据：调度器仍调旧分项文件名（它们已退役），或两写者重新并行导致 `cordis.patch.yml` 丢写，或合并入口中某项失败却短路其它分项 / 汇总却 exit 0，或 `test-dsh-plugin-patches.mts` 任一断言转红。上游刷新包后仍由启动期入口重打，检查方式与原台账各分项一致。
 
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 

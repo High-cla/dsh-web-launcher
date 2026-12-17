@@ -1,4 +1,4 @@
-// test-ops-always-loaded.mts — patch-ops-always-loaded.mts 的自检矩阵（21 项，2026-11-30 建 / 2026-12-02 扩 / 2026-12-04 扩）。
+// test-ops-always-loaded.mts — patch-dsh-ops.mts --only=always-loaded 的自检矩阵（21 项，2026-11-30 建 / 2026-12-02 扩 / 2026-12-04 扩 / 2026-12-17 合并）。
 // 每个用例都在临时副本上跑真实钩子进程，断言退出码 + 文件字节级结果；不碰真实 profile 的写入路径
 // （T2 只验证「已是目标值时连字节都不动」）。备份目录也改到临时区，避免污染 launcher-backups。
 //
@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOME = process.env.USERPROFILE ?? process.env.HOME ?? ''
 // 仓库里跑用 hooks/ 子目录；deploy.cmd 把 *.mts 平铺进 %USERPROFILE%\.dsh\，运行时副本改用同目录布局
-const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-ops-always-loaded.mts')
-const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-ops-always-loaded.mts')
+const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
+const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
 const LIVE = process.env.DSH_CORDIS_PATCH ?? join(HOME, '.dsh', 'profiles', 'web', 'cordis.patch.yml')
 const OPS_LIB = join(dirname(LIVE), 'node_modules', 'dsh-ops', 'lib')
 const W = join(tmpdir(), 'ops-al-test')
@@ -26,7 +26,7 @@ function run(file, args, extraEnv) {
   const env = { ...process.env, DSH_CORDIS_PATCH: file, DSH_BACKUP_DIR: join(W, 'backups'), DSH_OPS_LIB: OPS_LIB, ...(extraEnv ?? {}) }
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key]
   try {
-    const out = execFileSync(process.execPath, [HOOK, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const out = execFileSync(process.execPath, [HOOK, '--only=always-loaded', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     return { code: 0, out }
   } catch (error) {
     return { code: error.status ?? 1, out: String(error.stdout ?? '') + String(error.stderr ?? '') }
