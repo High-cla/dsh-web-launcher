@@ -2,7 +2,7 @@
 // 每个用例在临时 surface-lock.js 副本上跑真实钩子进程，断言退出码 + 名单结果 + 备份；不碰真实 profile。
 // 用法：node tools/test-ops-resident.mts
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +10,8 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
 const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
-const W = join(tmpdir(), 'ops-resident-test')
-rmSync(W, { recursive: true, force: true })
-mkdirSync(W, { recursive: true })
+const W = mkdtempSync(join(tmpdir(), 'ops-resident-test-'))
+process.on('exit', () => rmSync(W, { recursive: true, force: true }))
 const BACKUPS = join(W, 'backups')
 
 const BASE = ['subagent', 'subagent_fork', 'subagent-control']

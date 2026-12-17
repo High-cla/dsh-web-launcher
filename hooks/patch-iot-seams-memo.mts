@@ -15,6 +15,9 @@ import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
 const TARGET = process.env.IOT_SEAMS_FILE || 'D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs'
 const MARK = 'seamsGlobalRoot'
 const HOME = process.env.DSH_HOME || join(process.env.USERPROFILE || '', '.dsh')
@@ -25,11 +28,11 @@ function say(line) {
   try { appendFileSync(LOG, new Date().toISOString() + ' ' + line + '\n') } catch { /* 日志尽力而为 */ }
 }
 
-if ((process.env.IOT_SEAMS_PATCH || '').trim().toLowerCase() === 'off') { say('SKIP IOT_SEAMS_PATCH=off'); process.exit(0) }
-if (!existsSync(TARGET)) { say('SKIP not installed: ' + TARGET); process.exit(0) }
+if ((process.env.IOT_SEAMS_PATCH || '').trim().toLowerCase() === 'off') { say('SKIP IOT_SEAMS_PATCH=off'); return (0) }
+if (!existsSync(TARGET)) { say('SKIP not installed: ' + TARGET); return (0) }
 
 const original = readFileSync(TARGET, 'utf8')
-if (original.includes(MARK)) { say('SKIP already patched -> ' + TARGET); process.exit(0) }
+if (original.includes(MARK)) { say('SKIP already patched -> ' + TARGET); return (0) }
 
 const IMPORT_OLD = 'import { join, delimiter } from "node:path";'
 const IMPORT_NEW = 'import { join, delimiter, dirname } from "node:path";'
@@ -88,15 +91,15 @@ else next = next.replace(SIG_OLD, SIG_NEW)
 if (!next.includes(EXEC_OLD)) problems.push('execSync block changed')
 else next = next.replace(EXEC_OLD, EXEC_NEW)
 
-if (problems.length) { say('SKIP upstream shape changed, not patched: ' + problems.join('; ')); process.exit(0) }
+if (problems.length) { say('SKIP upstream shape changed, not patched: ' + problems.join('; ')); return (0) }
 
 const backup = join(HOME, 'launcher-backups', 'seams.mjs.pre-memo-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14))
 try { mkdirSync(dirname(backup), { recursive: true }); copyFileSync(TARGET, backup) }
-catch (error) { console.log('[seams] FAIL backup: ' + error.message); process.exit(1) }
+catch (error) { console.log('[seams] FAIL backup: ' + error.message); return (1) }
 
 const tmp = TARGET + '.tmp-memo'
 writeFileSync(tmp, next)
-try { renameSync(tmp, TARGET) } catch (error) { console.log('[seams] FAIL rename: ' + error.message); process.exit(1) }
+try { renameSync(tmp, TARGET) } catch (error) { console.log('[seams] FAIL rename: ' + error.message); return (1) }
 
 // 自检 1: 结构（标记在、execSync 只剩 helper 里那一处）
 const text = readFileSync(TARGET, 'utf8')
@@ -104,7 +107,7 @@ const execCount = (text.match(/npm root -g/g) || []).length
 if (!text.includes(MARK) || execCount !== 1 || !text.includes('export function defaultNodeModulesRoots(')) {
   copyFileSync(backup, TARGET)
   console.log('[seams] FAIL structural self-check (marker=' + text.includes(MARK) + ' execSync=' + execCount + '); restored from ' + backup)
-  process.exit(1)
+  return (1)
 }
 
 // 自检 2: 真 import + 连调两次，确认能加载、memo 生效、结果仍含 npm 全局根
@@ -121,8 +124,12 @@ if (probe.status !== 0) {
   copyFileSync(backup, TARGET)
   console.log('[seams] FAIL runtime probe: ' + String(probe.stderr || probe.stdout).split('\n').filter(Boolean).slice(0, 2).join(' '))
   console.log('[seams] restored from ' + backup)
-  process.exit(1)
+  return (1)
 }
 say('PATCH ' + probe.stdout.trim())
 say('OK ' + TARGET + ' (backup ' + backup + ')')
-process.exit(0)
+return (0)
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

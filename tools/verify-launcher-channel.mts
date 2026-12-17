@@ -33,7 +33,9 @@ const subs: Array<[RegExp, string, boolean?]> = [
   [/^call npm install\s+-g.*$/m, 'echo SKIP-INSTALL %LATEST%'],
   // start 有两处（if 分支的 node 版 + else 分支的 Git Bash 版），且都缩进在块内 → 全局替换
   [/^[ \t]*start "DSH-Web".*$/gm, 'echo SKIP-START', true],
-  [/^for \/f "delims=" %%v in \('npm view .*$/m, `for /f "delims=" %%v in ('echo ${DRY_VERSION}') do set "LATEST=%%v"`],
+  [/^if exist "%USERPROFILE%\\\.dsh\\dsh-web-version\.mts" for \/f .*$/m, `set "LATEST=${DRY_VERSION}"`],
+  [/^if not defined LATEST for \/f .*$/m, `if not defined LATEST set "LATEST=${DRY_VERSION}"`],
+  [/^call :prepare_cache$/m, 'rem SKIP-CACHE'],
   [/^if exist "%USERPROFILE%\\\.dsh\\dsh-web-boot\.mts" \($/m, 'if 1==1 ('],
   [/^pause\r?$/gm, 'echo SKIP-PAUSE', true],
   [/^[ \t]*node "%USERPROFILE%\\\.dsh\\(.*?)\.mts"$/gm, '    echo SKIP-HOOK $1', true],
@@ -86,7 +88,7 @@ const third = run()
 add('通道变更 → 不被旧标记挡住', /\[2\/3\] updating dsh/.test(third) && /SKIP-INSTALL/.test(third), 'channel-aware')
 
 /* 4) 通道变量与取版本命令确实按通道解析 */
-add('取版本命令带通道', /npm view @deepseek-ai\/dsh@%DSH_CHANNEL% version/.test(original), '@%DSH_CHANNEL% 已注入')
+add('原生取版本带通道 + npm 回退', /dsh-web-version\.mts" %DSH_CHANNEL%/.test(original) && /npm view @deepseek-ai\/dsh@%DSH_CHANNEL% version/.test(original), 'native + fallback both channel-aware')
 
 /* 4b) 2026-11-29 提速改造仍在位：已运行快路径 + 并行钩子入口 */
 add('快路径已接线', /dsh-web-fastopen\.mts/.test(original) && /exit \/b 0/.test(original), 'fastopen wired before the update check')
@@ -104,6 +106,7 @@ add('无碎片命令执行', stray === 0, stray === 0 ? 'clean parse' : `${stray
 /* 5) 沙箱纯度：副本里不得残留任何真实 install / start / 补丁钩子（允许缩进形态） */
 const leaks: string[] = []
 if (/^[ \t]*call npm install\s+-g/m.test(src)) leaks.push('npm install')
+if (/^[ \t]*call :prepare_cache/m.test(src)) leaks.push('npm cache probe')
 if (/^[ \t]*start "DSH-Web"/m.test(src)) leaks.push('start')
 const hookLeft = [...src.matchAll(/^[ \t]*node "%USERPROFILE%\\\.dsh\\.*?\.mts"/gm)].map((m) => m[0].trim())
 if (hookLeft.length > 0) leaks.push(`hook(${hookLeft.length}): ${hookLeft[0].slice(0, 46)}`)

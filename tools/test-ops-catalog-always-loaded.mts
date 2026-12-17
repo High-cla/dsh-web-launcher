@@ -2,7 +2,7 @@
 // 在临时 publication/ptc.js 夹具上跑真实钩子进程，断言退出码 + 三处改写 + 备份 + 语法有效；不碰真实 profile。
 // 用法：node tools/test-ops-catalog-always-loaded.mts
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +10,8 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
 const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
-const W = join(tmpdir(), 'ops-catalog-al-test')
-rmSync(W, { recursive: true, force: true })
-mkdirSync(W, { recursive: true })
+const W = mkdtempSync(join(tmpdir(), 'ops-catalog-al-test-'))
+process.on('exit', () => rmSync(W, { recursive: true, force: true }))
 const BACKUPS = join(W, 'backups')
 const MARK = '// [ops-catalog-always-loaded]'
 
@@ -86,11 +85,14 @@ check('C3 re-run SKIP + bytes unchanged', c3.code === 0 && c3.out.includes('SKIP
 const c3c = run(f1, ['--check'])
 check('C3b re-run --check SKIP 0', c3c.code === 0 && c3c.out.includes('SKIP'), c3c.out.trim())
 
-// C4 只有 marker 的文件（半补丁）按现行语义 SKIP；记录该边界，不改动
+// C4 只有 marker、三处语义仍未修：marker 不是成功证据，--check 与 apply 都必须失败且不写盘
 const markerOnly = PRISTINE.replace('export function build', MARK + '\nexport function build')
 const f4 = write('marker-only.js', markerOnly)
+const before4 = backupCount()
+const c4c = run(f4, ['--check'])
+check('C4a marker-only --check reports NEED/FAIL nonzero, untouched', c4c.code === 1 && readFileSync(f4, 'utf8') === markerOnly && backupCount() === before4, c4c.out.trim())
 const c4 = run(f4, [])
-check('C4 marker-present file SKIP untouched (marker is authoritative)', c4.code === 0 && c4.out.includes('SKIP') && readFileSync(f4, 'utf8') === markerOnly, c4.out.trim())
+check('C4b marker-only apply FAIL 1, untouched, no backup', c4.code === 1 && /marker|inconsistent/i.test(c4.out) && readFileSync(f4, 'utf8') === markerOnly && backupCount() === before4, c4.out.trim())
 
 // C5 锚点缺失（上游改结构）-> FAIL 1，不写盘、不新增备份
 const partial = PRISTINE.split('\n').filter(l => !l.includes('...config.allowedTools, \'result\'')).join('\n')

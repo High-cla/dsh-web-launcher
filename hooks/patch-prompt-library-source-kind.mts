@@ -28,10 +28,13 @@
 //       exit 0 = 已修/已是最新/未安装; exit 1 = 改写失败或校验不过
 import { existsSync, readFileSync, writeFileSync, renameSync, copyFileSync, rmSync } from 'node:fs'
 
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
 const home = process.env.USERPROFILE || process.env.HOME || ''
 const TARGET = `${home}/.dsh/profiles/web/node_modules/@sunjuntao/dsh-prompt-library/lib/index.js`
 const BACKUP = `${TARGET}.prepatch-bak`
-const CHECK = process.argv.includes('--check')
+const CHECK = __argv.includes('--check')
 
 // 退役形状(要消除) 与 合规标记(修好的证据)
 const LEGACY = 'source: { kind: "plugin", plugin: "prompt-library" }'
@@ -43,12 +46,12 @@ const count = (hay, needle) => hay.split(needle).length - 1
 
 if (String(process.env.DSH_PROMPTLIB_SOURCE_KIND ?? '').toLowerCase() === 'off') {
   log('DSH_PROMPTLIB_SOURCE_KIND=off，跳过')
-  process.exit(0)
+  return (0)
 }
 
 if (!existsSync(TARGET)) {
   log(`未安装 @sunjuntao/dsh-prompt-library（缺 ${TARGET}），跳过`)
-  process.exit(0)
+  return (0)
 }
 
 const before = readFileSync(TARGET, 'utf8')
@@ -57,24 +60,24 @@ const ownedHits = count(before, OWNED_MARKER)
 
 if (legacyHits === 0 && ownedHits > 0) {
   log(`已是合规写法（${OWNED_MARKER} ×${ownedHits}），跳过`)
-  process.exit(0)
+  return (0)
 }
 
 if (legacyHits === 0) {
   // 上游改了形状：不猜、不硬改，只报告
   log('未找到目标字面量，也未找到合规标记 —— 上游形状已变，请人工核对，跳过')
-  process.exit(0)
+  return (0)
 }
 
 if (legacyHits !== 1) {
   log(`目标字面量出现 ${legacyHits} 次（预期 1 次），拒绝改写以免误伤`)
-  process.exit(1)
+  return (1)
 }
 
 log(`发现退役 source kind ×${legacyHits} @ lib/index.js（对应 :4716 的 collectText）`)
 if (CHECK) {
   log('--check：只报告不写入')
-  process.exit(0)
+  return (0)
 }
 
 // 单份稳定备份（不随每次启动堆积）
@@ -93,7 +96,7 @@ try {
 } catch (e) {
   log(`写入失败：${String(e?.message ?? e)}`)
   if (existsSync(tmp)) rmSync(tmp, { force: true })
-  process.exit(1)
+  return (1)
 }
 
 // 校验：坏形状清零 且 好标记到位；否则从备份回滚
@@ -103,9 +106,13 @@ const goodNow = count(now, OWNED_MARKER)
 if (badLeft !== 0 || goodNow !== legacyHits + ownedHits) {
   log(`校验失败（残留 ${badLeft}，合规 ${goodNow}）—— 回滚`)
   try { copyFileSync(BACKUP, TARGET) } catch (e) { log(`回滚也失败：${String(e?.message ?? e)}`) }
-  process.exit(1)
+  return (1)
 }
 
 log(`已改写：${LEGACY} → ${OWNED}（合规标记 ×${goodNow}）`)
 log('生效范围：下次加载该插件时读取新产物；已存在的坏会话历史需另行处理(见 tmp-inspect/session.full.jsonl)')
-process.exit(0)
+return (0)
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

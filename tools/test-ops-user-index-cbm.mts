@@ -2,7 +2,7 @@
 // 在临时 ops-tools.user.json 夹具上跑真实钩子进程，断言退出码 + JSON 结构 + 同 id 不覆盖 + 备份；不碰真实 ~/.dsh。
 // 用法：node tools/test-ops-user-index-cbm.mts
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +10,8 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
 const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
-const W = join(tmpdir(), 'ops-user-index-cbm-test')
-rmSync(W, { recursive: true, force: true })
-mkdirSync(W, { recursive: true })
+const W = mkdtempSync(join(tmpdir(), 'ops-user-index-cbm-test-'))
+process.on('exit', () => rmSync(W, { recursive: true, force: true }))
 const BACKUPS = join(W, 'backups')
 
 const ENTRIES = [
@@ -103,6 +102,14 @@ const f8 = write('v1.json', v1text)
 const u8 = run(f8, [])
 const out8 = read(f8)
 check('U8 v1 upgraded to v2 + 16 entries appended', u8.code === 0 && out8.version === 2 && out8.tools.length === ORIG.length + 16 && deep(out8.tools.slice(0, ORIG.length), ORIG), u8.out.trim())
+// U9 工具表已完整但版本仍旧：版本检查必须独立于 schema 完整性；只升级版本、保留顺序
+const fullV1 = { version: 1, tools: [...structuredClone(ORIG), ...out8.tools.slice(ORIG.length)] }
+const f9 = write('full-v1.json', JSON.stringify(fullV1, null, 2) + '\n')
+const u9c = run(f9, ['--check'])
+check('U9a full tools + version 1: --check NEED, untouched', u9c.code === 1 && read(f9).version === 1 && /version/i.test(u9c.out), u9c.out.trim())
+const u9 = run(f9, [])
+const out9 = read(f9)
+check('U9b full tools + version 1: PATCH upgrades schema only, preserves tools', u9.code === 0 && out9.version === 2 && deep(out9.tools, fullV1.tools), u9.out.trim())
 
 console.log('---- ' + pass + ' pass / ' + fail + ' fail')
 process.exit(fail === 0 ? 0 : 1)

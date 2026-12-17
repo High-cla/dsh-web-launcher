@@ -310,6 +310,39 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 回归：部署后的 `C:/Users/11/.dsh/` 运行时副本直接运行：`test-dsh-plugin-patches` 16/0、`test-ops-always-loaded` 21/0、`test-ops-resident` 13/0、`test-ops-catalog-always-loaded` 9/0、`test-ops-user-index-cbm` 12/0、`test-install-heal` 8/8、`verify-launcher-channel` 10/10，全部 exit 0。合并时旧测试入口改指 `patch-dsh-ops.mts --only=<分项>`，原分项行为断言保留。
 - 失效判据：调度器仍调旧分项文件名（它们已退役），或两写者重新并行导致 `cordis.patch.yml` 丢写，或合并入口中某项失败却短路其它分项 / 汇总却 exit 0，或 `test-dsh-plugin-patches.mts` 任一断言转红。上游刷新包后仍由启动期入口重打，检查方式与原台账各分项一致。
 
+## 运行期架构加固（2026-12-18：单进程钩子、原生版本缓存、事务锁与可观测性）
+
+本轮不新增兼容补丁，只降低启动器/钩子运行成本并修复假绿与丢写窗口。每项均可独立回滚：钩子仍是可选 CLI（`node hooks/<name>.mts`），`run-hooks.mts` 可回退为旧 `spawn` 版本，启动器可回退桌面备份。
+
+### A. 冷启动最大瓶颈：每次启动两次 npm CLI
+- 症状/基线：Node 空进程中位 62ms；`npm config get cache` 中位 319ms，`npm view @deepseek-ai/dsh@next version` 中位 1089ms，合计约 1.408s，且发生在任何钩子之前。
+- 根因：版本检查是热路径，却依赖两个以 JS 启动的 npm CLI；cache 可写性探测也在每个冷启动都跑，即使根本不需要安装。
+- 做法：`launcher/dsh-web-version.mts` 用 Node 24 原生 `fetch` 读取 registry 的 `dist-tags[channel]`；成功结果按通道写 `%USERPROFILE%\.dsh-web-update-cache.json`（原子写）。默认 TTL 6h；同通道新鲜缓存直接输出版本、零网络；过期刷新；fetch 失败可回退同通道陈旧缓存（stderr 警告），无缓存则非零且由启动器回退 `npm view`。`npm config get cache` 探测移入 `:prepare_cache`，只在决定安装后调用。
+- 证据：2026-12-18 本机真 registry 冷查询 811ms；TTL 命中 7 次 131–142ms，中位 138ms，对旧 ~1.408s 约 10.2×；回环 registry `tools/test-launcher-update.mts` 8/8（冷取 tag、缓存字段、TTL 零请求、TTL=0 刷新、断网陈旧回退、无缓存失败、换通道不复用、非法通道拒绝）；`tools/verify-launcher-channel.mts` 10/10。
+- 失效判据：registry 不可达且缓存缺失/错误 → 回退 npm 或告警启动已装版本，绝不编造版本；`DSH_UPDATE_TTL_MS=0` 必须每次刷新；不要设置过短 TTL 后仍宣称零网络。
+
+### B. 钩子进程模型：8 次 Node 冷启 → 1 个调度器
+- 症状/基线：旧 runner 为每个插件 spawn 独立 Node，打印墙钟中位 568.3ms；各子进程自身 109–181ms。主要固定成本是启动/模块装载，不是补丁逻辑。
+- 根因：纯 ESM 脚本顶层直接执行并全程使用全局 `process.argv`/`process.exit`，不可复用；runner 只能 spawn。
+- 做法：8 个活动入口导出 `async run(argv = process.argv.slice(2))`，末尾仅 `isMainModule(import.meta.url)` 时走 CLI；独立 `node hook.mts --check` 语义保留。runner 动态 import 后调用 `run([])`，保留三梯队并发。并行日志用 `AsyncLocalStorage` 归属，不能直接改全局 `console`（会互相覆盖且吞掉汇总输出）。
+- 证据：runner 实际外部墙钟 7 次 196–217ms，中位 205ms（旧 568.3ms，约 2.77×）；runner 自报复核 `hooks: 8/8 ok in 65ms`。剩余约 140ms 是调度器 Node 冷启动/加载，补丁逻辑本身不再是主项。
+- 失效判据：导出 `run` 被删或改签名、runner 又 spawn 每钩子、钩子顶层残留 `process.exit` 会让同进程其它钩子提前结束；回归 `test-boot-architecture` M2/L4 与 typecheck。
+
+### C. 正确性与并发：假绿、早退与丢写
+- YAML 懒加载：`patch-dsh-ops.mts` 的 `createRequire(...)("yaml")` 从读取前移到首次 `yamlError()`。SKIP/`--check` 不再冷导入 36–44ms 的 CommonJS 解析器；写入/回读仍强制用 dsh 同款 YAML 解析器并失败回滚。
+- user-index 版本独立：旧逻辑 `missing.length === 0` 就 SKIP，导致工具表齐全但 `version:1` 永久不升级。现 `needsVersion = doc.version !== 2` 与缺项判定分开；`--check` 列版本变更，apply 保留工具顺序只升版本/补缺项。
+- catalog 半补丁：旧逻辑只认 marker，哪怕三处语义全未修也 SKIP。现仅 marker + 三处新形态齐全 + 三处旧形态均消失才 SKIP；仅有 marker/部分新形态或缺失部分旧锚点均 FAIL 非零且不写盘、不新增备份。C4 测试改为负向护栏。
+- 跨进程锁：`lib-atomic.mts:withFileLock` 用 `openSync(target+".hooks.lock","wx")` 互斥（原生原子创建）；spine-auto 与 always-loaded 各覆盖整个读→判定→写/回滚区间。等待者 10ms 重试，默认 5s 超时，30s 以上陈旧锁才回收；失败不删除新鲜外来锁。runner 仍串行两者以减争用，锁保护单独运行/手工并行。
+- 其它：`always-loaded` DROP 冗余三元清理；gate 的 nlink 在 rename 前采样（replace 后新 inode 恒为 1，旧警告永远不触发）；fastopen 的 `DSH_WEB_FASTOPEN_NOOPEN=1` 日志不再谎称已打开浏览器。
+- 证据：`test-ops-user-index-cbm` 14/14（含 U9 两项 RED→GREEN）；`test-ops-catalog-always-loaded` 10/10（C4a/b）；`test-boot-architecture` 13/13，其中 L1 互斥顺序、L2 超时不偷锁、L2b 陈旧回收、L3 真钩子受锁阻塞、L4 两个真实 Node 写者在同一 cordis 副本竞争后 alwaysLoaded 修复与 auto:false 同时保留。
+- 失效判据：锁文件残留导致所有更新超时（先查持锁进程；超过 staleMs 自动回收）；hook 改回 `process.exit` 或被导入时有副作用会破坏调度；marker-only 若再次 OK 说明门禁退化。
+
+### D. 失败传播、测试与类型门禁
+- `run-hooks.mts`：缺失 hook 不再算 skip/成功；全部 8 个结果含 `missing/code/ms/summary`，末行 `DSH_HOOKS_RESULT <json>`；失败打印完整诊断（不再仅首行+160字符尾巴），原始捕获写 `launcher-backups/run-hooks-last.log`。非零数字或 `run()` 返回非数字均失败；未发现模块/无导出均错误。
+- `deploy.cmd`：备份或复制失败立即 `exit /b 1` 并最终汇总 FAILED；缺源文件/无法退休旧 hook 也失败，不再打印 [fail] 后仍 exit 0。纯 ASCII + CRLF 保留。
+- 测试：五个旧矩阵与两个新矩阵改用 `mkdtempSync` 独占目录并退出清理，避免并行测试互删；`tools/test-boot-architecture.mts` 13 项、`tools/test-launcher-update.mts` 8 项；`tools/run-tests.mts` 并行发现全部矩阵，当前 8 文件/103 项通过。
+- 类型：新增 `package.json`（private，devDependencies 仅 typescript 5.9 与 @types/node；不运行时依赖）、`package-lock.json`、`tsconfig.json`、`npm run typecheck`。`erasableSyntaxOnly` + `verbatimModuleSyntax` 保证 Node type-stripping 可运行；共享原语/新测试边界已注解。历史脚本仍是 JS 风格，故本轮是渐进基线：strict/noImplicitAny/strictNullChecks 暂关闭，不是“全仓严格类型已达标”；后续逐文件开启，CI 可先跑 typecheck 与独立于本机 profile 的测试。
+
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
 测量方法：`--port 0` 起服务、解析 stdout 里的 `?token=` 行、拿到 URL 立刻 `taskkill /T /F`，多次取中位数（单次噪声可达 ±2s）。

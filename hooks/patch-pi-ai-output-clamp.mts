@@ -39,19 +39,22 @@
 //       exit 0 = 已修/无需修/未安装; exit 1 = 改写失败或校验不过
 import { existsSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs'
 
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
 const home = process.env.USERPROFILE || process.env.HOME || ''
 const TARGET = home
   + '/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules'
   + '/@earendil-works/pi-ai/dist/api/simple-options.js'
 
 const MARK = 'DSH-PATCH:output-clamp-floor'
-const CHECK = process.argv.includes('--check')
+const CHECK = __argv.includes('--check')
 const log = (m) => console.log('[pi-ai-clamp] ' + m)
 
 const mode = (process.env.DSH_PI_OUTPUT_CLAMP || '').trim().toLowerCase()
 if (mode === 'upstream') {
   log('DSH_PI_OUTPUT_CLAMP=upstream — 保留上游原始行为, 跳过')
-  process.exit(0)
+  return (0)
 }
 
 const floorOf = () => {
@@ -64,13 +67,13 @@ const FLOOR = floorOf()
 
 if (!existsSync(TARGET)) {
   log('未安装 @earendil-works/pi-ai — 跳过')
-  process.exit(0)
+  return (0)
 }
 
 const src = readFileSync(TARGET, 'utf8')
 if (src.includes(MARK)) {
   log('已含补丁标记 — 跳过')
-  process.exit(0)
+  return (0)
 }
 
 const FN = 'function clampMaxTokensToContext('
@@ -80,12 +83,12 @@ const RET_SRC = 'return Math\\.min\\(maxTokens, Math\\.max\\(MIN_MAX_TOKENS, ([A
 const fnAt = src.indexOf(FN)
 if (fnAt < 0) {
   log('锚点失效: 未找到 ' + FN + ' — 上游结构已变, 拒绝改写')
-  process.exit(1)
+  return (1)
 }
 const bodyOpen = src.indexOf('{', fnAt)
 if (bodyOpen < 0) {
   log('锚点失效: 函数签名后无函数体 — 拒绝改写')
-  process.exit(1)
+  return (1)
 }
 let depth = 0
 let bodyEnd = -1
@@ -99,25 +102,25 @@ for (let i = bodyOpen; i < src.length; i += 1) {
 }
 if (bodyEnd < 0) {
   log('锚点失效: 函数体花括号未配平 — 拒绝改写')
-  process.exit(1)
+  return (1)
 }
 
 const body = src.slice(bodyOpen, bodyEnd + 1)
 const hits = body.match(new RegExp(RET_SRC, 'g')) || []
 if (hits.length !== 1) {
   log('锚点不唯一 (clamp 体内命中 ' + hits.length + ' 处兜底 return) — 上游结构已变, 拒绝改写')
-  process.exit(1)
+  return (1)
 }
 
 if (CHECK) {
   log('需要补丁 (地板=' + FLOOR + ')')
-  process.exit(1)
+  return (1)
 }
 
 const bodyPatched = body.replace(new RegExp(RET_SRC), 'return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, DSH_OUTPUT_CLAMP_FLOOR, $1));')
 if (bodyPatched === body) {
   log('体内替换未生效 — 中止')
-  process.exit(1)
+  return (1)
 }
 
 const constDecl = '// ' + MARK + ' — 阻止输出预算塌到 1 (本地历史估算超窗而线上已被压缩代理缩小时)'
@@ -133,7 +136,7 @@ const out = src.slice(0, fnLineStart)
 
 if (!out.includes(MARK) || !out.includes('DSH_OUTPUT_CLAMP_FLOOR,')) {
   log('改写后校验失败 — 中止')
-  process.exit(1)
+  return (1)
 }
 
 const bak = TARGET + '.prepatch-bak'
@@ -145,7 +148,7 @@ try {
   writeFileSync(TARGET, out)
 } catch (e) {
   log('写入失败: ' + (e && e.message))
-  process.exit(1)
+  return (1)
 }
 
 const back = readFileSync(TARGET, 'utf8')
@@ -154,4 +157,8 @@ const ok = back.includes(MARK)
   && !(new RegExp(RET_SRC).test(back))
   && Math.abs(back.length - src.length) < 500
 log('已修补 simple-options.js (地板=' + FLOOR + ')')
-process.exit(ok ? 0 : 1)
+return (ok ? 0 : 1)
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

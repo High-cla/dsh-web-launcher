@@ -47,7 +47,7 @@ const bash = process.env.DSH_BASH || 'C:\\Program Files\\Git\\bin\\bash.exe'
 const urlPattern = /https?:\/\/[^\s"']*\?token=[A-Za-z0-9_-]+/
 const bin = resolveDshBin()
 const startedAt = Date.now()
-const spawnOpts = { cwd: process.env.USERPROFILE || process.cwd(), env: childEnv(), stdio: ['inherit', 'pipe', 'pipe'] }
+const spawnOpts = { cwd: process.env.USERPROFILE || process.cwd(), env: childEnv(), stdio: ['inherit', 'pipe', 'pipe'] as ['inherit', 'pipe', 'pipe'] }
 
 const child = bin
   ? spawn(process.execPath, [bin, '--profile', PROFILE, '--no-open', ...EXTRA], spawnOpts)

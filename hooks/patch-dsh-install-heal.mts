@@ -45,7 +45,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
-const CHECK = process.argv.includes('--check')
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
+const CHECK = __argv.includes('--check')
 const truthy = (v) => ['1', 'true', 'on', 'yes'].includes((v ?? '').toLowerCase())
 const PRINT_CMD = truthy(process.env.DSH_HEAL_PRINT_CMD)
 const DISABLED = (process.env.DSH_HEAL ?? '').toLowerCase() === 'off'
@@ -119,18 +122,18 @@ function runNpm(command, label, timeoutMs) {
 
 if (DISABLED) {
   console.log('[dsh-heal] 已用 DSH_HEAL=off 跳过')
-  process.exit(0)
+  return (0)
 }
 
 let broken = findBroken()
 if (broken.length === 0) {
   console.log('[dsh-heal] 全局树完好')
-  process.exit(0)
+  return (0)
 }
 
 if (CHECK) {
   console.error(`[dsh-heal] [需修] ${describe(broken)}`)
-  process.exit(1)
+  return (1)
 }
 
 const version = installedVersion()
@@ -138,11 +141,11 @@ console.error(`[dsh-heal] 检测到 ${describe(broken)}`)
 if (!version) {
   console.error('[dsh-heal] [无法自愈] 无法确定 dsh 版本（package.json 与 marker 均不可读）')
   console.error('[dsh-heal] 请手动运行: npm install -g @deepseek-ai/dsh')
-  process.exit(1)
+  return (1)
 }
 if (!VERSION_RE.test(version)) {
   console.error(`[dsh-heal] [无法自愈] 版本号可疑，拒绝拼进命令行: ${JSON.stringify(version)}`)
-  process.exit(1)
+  return (1)
 }
 
 // 1) 离线预检：--offline --dry-run 完全从缓存解析，不写盘。成功 => 缓存足以恢复。
@@ -164,7 +167,7 @@ if (offlineReady) {
   broken = findBroken()
   if (broken.length === 0) {
     console.log(`[dsh-heal] 已修复（离线缓存，未联网）: ${PKG}@${version}`)
-    process.exit(0)
+    return (0)
   }
   if (!off.printed) console.error(`[dsh-heal] 离线恢复未修好（${describe(broken)}），回退在线安装`)
 }
@@ -176,8 +179,12 @@ runNpm(npmLine(version, ['--force']), 'online install', 900000)
 broken = findBroken()
 if (broken.length === 0) {
   console.log(`[dsh-heal] 已修复（在线安装）: ${PKG}@${version}`)
-  process.exit(0)
+  return (0)
 }
 console.error(`[dsh-heal] [失败] 重装后仍有 ${describe(broken)}`)
-process.exit(PRINT_CMD ? 0 : 1)
+return (PRINT_CMD ? 0 : 1)
 
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

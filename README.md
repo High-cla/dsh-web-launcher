@@ -9,21 +9,22 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 
 | 路径 | 作用 | deploy.cmd 部署到 |
 |---|---|---|
-| `launcher/DSH-Web-Launcher.cmd` | 启动器：更新检查 → 跑补丁钩子 → 启动 DSH Web | `%USERPROFILE%\Desktop\` |
+| `launcher/DSH-Web-Launcher.cmd` | 启动器：快路径 → 原生版本探测/TTL → 跑补丁钩子 → 启动 DSH Web；更新安装前才探测 npm cache | `%USERPROFILE%\Desktop\` |
 | `launcher/dsh-web-boot.mts` | 引导器：`dsh --profile web --no-open`，抓取带 token 的登录 URL 再开浏览器 | `%USERPROFILE%\.dsh\` |
-| `hooks/*.mts` | 8 个启动期补丁钩子（1 个安装自愈 + 7 个插件级补丁；一个插件一个入口）+ `run-hooks.mts` 并行入口，全部幂等，`npm install -g` 覆盖后自动重打 | `%USERPROFILE%\.dsh\` |
+| `launcher/dsh-web-version.mts` | 版本探测：Node 24 原生 `fetch` + 每通道 TTL 缓存（默认 6h）；过期刷新，断网回退陈旧缓存，stdout 只输出版本 | `%USERPROFILE%\.dsh\` |
+| `hooks/*.mts` | 8 个启动期补丁钩子（1 个安装自愈 + 7 个插件级补丁；一个插件一个入口）；每个导出可导入的 `run(argv)`，也可独立运行；`run-hooks.mts` 是单 Node 进程调度器，`lib-atomic.mts` 提供共享参数/文本原语与跨进程锁 | `%USERPROFILE%\.dsh\` |
 | `tools/verify-launcher-channel.mts` | 干跑验证：沙箱副本 + 副作用替换，验证启动器三个分支 | `%USERPROFILE%\.dsh\` |
-| `tools/test-*.mts`（6 个矩阵） | 钩子分支矩阵：`test-dsh-plugin-patches` / `test-install-heal` / `test-ops-always-loaded` / `test-ops-resident` / `test-ops-catalog-always-loaded` / `test-ops-user-index-cbm`；stub npm 或临时副本/JSON，不联网、不动真树 | `%USERPROFILE%\.dsh\` |
+| `tools/test-*.mts`（8 个矩阵）+ `tools/run-tests.mts` | 并行编排全部矩阵：插件合并入口、安装自愈、ops 四项、启动架构/锁、原生版本缓存；每个测试使用独立 `mkdtemp` 夹具 | `%USERPROFILE%\.dsh\` |
 | `retired/*.mts` | 已停止调用的脚本（含 2026-12-17 合并前的 7 个分项钩子；保留供追溯/回归，不部署）；运行位置的旧副本由 `deploy.cmd` 自动移入 `%USERPROFILE%\.dsh\launcher-backups\retired\` | — |
 | `PATCHES.md` | 补丁台账：每条修什么、证据、复验命令、失效判据 | — |
 
 ## 启动流程
 
 0. **快路径（2026-11-29）**：`node dsh-web-fastopen.mts` 校验 `%LOCALAPPDATA%\dsh-web\last-url.txt` 里的 token URL —— 返回 2xx/3xx 就直接开浏览器并 `exit /b 0`（实测 ~0.9s）；401 / 连接拒绝则继续下面的完整启动。`set DSH_WEB_FASTOPEN=0` 强制完整启动。
-1. 读 `DSH_CHANNEL`（当前 `next`），用 `npm view` 取版本，与标记文件 `%USERPROFILE%\.dsh-web-version`（内容 `"<通道> <版本>"`）比对；不一致才 `npm install -g @deepseek-ai/dsh@<版本>` 并回写标记。
-   - npm cache 不可写时探测并退回 `%LOCALAPPDATA%\dsh-npm-cache`（探测失败只是跳过更新，不阻塞启动）。
+1. 读 `DSH_CHANNEL`（当前 `next`），先用 `dsh-web-version.mts` 查询 dist-tag：默认 6 小时 TTL 内直接读 `%USERPROFILE%\.dsh-web-update-cache.json`，零网络；过期才原生 `fetch`，失败用陈旧缓存或 `npm view` 回退。结果与 `%USERPROFILE%\.dsh-web-version` 的 `"<通道> <版本>"` 比对，不一致才安装。
+   - 只有真正进入安装分支才 `npm config get cache` 并探测可写性；不可写回退 `%LOCALAPPDATA%\dsh-npm-cache`。版本检查命中的启动完全不启动 npm。
    - 标记带通道名：换通道即使版本串相同也会重新评估（版本可能跨通道回退）。
-2. `node run-hooks.mts` 一次跑完 **8 个钩子 = 1 个安装自愈 + 7 个插件级补丁**（历史基线 647ms → 并行化约 200ms；2026-12-17 合并后复核 `8/8 ok in 533ms`）。三个梯队：先单独跑 `install-heal`（唯一可能整树重装，重装会擦掉其后钩子打的补丁）→ 6 个目标互不相交的钩子并行 → 最后串行跑 `patch-dsh-ops`。`patch-dsh-live-compact` 与 `patch-dsh-ops` 都会写 profile 的 `cordis.patch.yml`，所以后者必须等前者结束，防止两个重写者互相覆盖。全部幂等，任一失败只告警、不阻塞启动。
+2. `node run-hooks.mts` 在**一个 Node 进程**中动态导入并运行 **8 个钩子 = 1 个安装自愈 + 7 个插件级补丁**。三梯队保持：`install-heal` 单独先跑 → 6 个目标互斥入口并行 → `dsh-ops` 收尾。2026-12-18 本机实测 `hooks: 8/8 ok in 65ms`（旧多进程中位 568ms）。缺件、导入失败或 `run()` 未返回数字均为 FAIL；末行 `DSH_HOOKS_RESULT {...}`，完整原始输出覆盖写入 `launcher-backups/run-hooks-last.log`；失败只告警不阻塞启动，但调度器非零退出。
    - `install-heal` 现在是**离线优先**：全局树缺包时先 `--offline --dry-run` 判定缓存够不够（约 7.5s，不写盘），够就纯缓存重装（实测 672 包 27s，不发网络请求），不够或没修好才回退在线 `--force`。断网也能自修。
    - `patch-dsh-live-compact` 是一个插件一个补丁的入口，内含 `gate`（改 `gate.js` 的 `PRESET_IDS`，让 live-compact 接管自建预设）与 `spine-auto`（profile 的 `compaction-spine` 保持 `auto: false` + `takeoverPresets: true`）。两项失败隔离，可 `--only gate|spine-auto`，`--check` 只读；`DSH_SPINE_AUTO=on` 跳过 spine-auto。
    - `patch-dsh-ops` 是 dsh-ops 的唯一入口，顺序分项执行：`always-loaded`（常驻 7 个 PTC API）→ `ptc-preset`（`ops-ptc` 预设四处本机化）→ `resident`（surface lock 常驻名单）→ `catalog-always-loaded`（catalog 模式兑现常驻）→ `user-index-cbm`（补齐 16 条 codebase-memory 目录条目）。一项失败不短路后续项，最终汇总，可 `--only=<分项>` 或 `--check`。
@@ -43,27 +44,29 @@ DeepSeek Harness（DSH）Web 启动器 `DSH-Web-Launcher.cmd` 及其**启动期�
 ## 验证
 
 ```bash
-node tools\verify-launcher-channel.mts        # 启动器干跑，1.2s，无网络、无真实安装/启动 —— 10 项
-node tools\test-install-heal.mts              # 自愈钩子分支矩阵，数秒，stub npm —— 8 项
-node tools\test-ops-always-loaded.mts         # alwaysLoaded 钩子分支矩阵，临时副本 —— 21 项
-node tools\test-ops-resident.mts              # surface-lock 常驻名单：补缺 + 剪除 RETIRED + 保留外来名 —— 13 项
-node tools\test-ops-user-index-cbm.mts        # cbm 用户目录补齐矩阵，临时 JSON —— 12 项
-node tools\test-ops-catalog-always-loaded.mts # catalog alwaysLoaded 三处改写矩阵，临时副本 —— 9 项
-node tools\test-dsh-plugin-patches.mts        # 插件级入口：live-compact gate/spine 与 dsh-ops 分项隔离，临时副本 —— 16 项
+npm run typecheck                            # tsc --noEmit（渐进基线，见 README 性能与架构）
+node tools\run-tests.mts                     # 自动发现并并行运行全部 8 个矩阵，逐文件保留完整失败输出
+DSH_LAUNCHER=D:/git/dsh-launcher-kit/launcher/DSH-Web-Launcher.cmd node tools\verify-launcher-channel.mts
+                                             # 部署前验证仓库启动器；部署后省略 DSH_LAUNCHER 验证桌面副本 —— 10 项
 ```
 
-验证器把启动器复制到临时目录，用规则把 `npm install` / `start` / 补丁钩子 / `pause` 全部替换成 `echo`，再真跑 `cmd.exe`，断言（**10 项**）：无标记走更新分支、标记匹配则跳过、换通道不被旧标记挡住、取版本命令带 `@%DSH_CHANNEL%`、快路径已接线、钩子已并行化、沙箱无真实副作用、**启动器纯 ASCII**、**无碎片命令执行**（`is not recognized`）。
+验证器把启动器复制到临时目录，用规则替换原生探测/回退 `npm view`、`npm install`、cache 探测、`start`、补丁钩子与 `pause`，再真跑 `cmd.exe`。10 项断言覆盖更新、跳过、换通道、原生+回退接线、快路径、单调度器、纯 ASCII、无碎片命令、无真实副作用。
 
-ops 的三套矩阵分别在临时 `surface-lock.js` / `ops-tools.user.json` / `publication-ptc.js` 上调用 `patch-dsh-ops.mts --only=<分项>`，断言退出码、改写形态、幂等 SKIP、备份与异常时不写盘。`test-ops-catalog-always-loaded` 与 `test-ops-user-index-cbm` 是回归护栏；`test-ops-resident` 覆盖 2026-12-17 的名单校正（旧钩子 6 pass / 7 fail → 校正后 13 pass / 0 fail）。`test-dsh-plugin-patches` 覆盖两个新插件级入口：live-compact 的 gate/spine-auto 检查、应用、幂等、修坏值与 `DSH_SPINE_AUTO=on`，以及默认/`--only` 分项调度、失败不短路、未知 `--only` 拒绝且无副作用。部署后的运行时副本在 `~/.dsh/` 也能直接跑（测试自动在仓库 `hooks/` 与同目录运行时副本之间定位钩子）。`ptc-preset` 的写入路径另用审计留存的纯净 `ops-ptc.patch.yml` 验证过：改后与已生效的本机文件逐字节一致，备份在临时目录。
+`node tools\run-tests.mts` 当前 8 个文件、103 项断言全部通过；`test-boot-architecture` 13 项含缺件/坏返回、超时锁、真实双写者并发；`test-launcher-update` 8 项用本机回环 registry 验证 TTL/刷新/断网回退，不访问公网；其余为插件补丁矩阵与自愈分支。测试只在 `mkdtemp` 夹具中写，退出时清理。
 
-`test-install-heal.mts` 用 stub `npm.cmd` 覆盖自愈钩子的六种处境（真树/破树/只打印/离线成功/预检失败回退在线/关闭离线），断言命令序列与最终结论，全程不联网、不动真树。运行干跑时内部固定 `DSH_WEB_FASTOPEN=0`（否则被替换成 echo 的快路径调用会留下 errorlevel 0，启动器提前 `exit /b 0`）。
+## 性能与架构（2026-12-18）
 
-**执行前有 fail-closed 门禁**：替换后若仍残留真实 `npm install` / `start` / 钩子 `node` 调用 / `pause`，直接 `exit 1` 拒绝执行（旧版只在跑完后报告泄漏）。
+- **单 Node 调度**：8 个钩子全部导出 `run(argv)`，直接运行仍经 `isMainModule` 守卫走 CLI；runner 用动态 import 省去 8 次 Node 冷启动，三梯队并发语义不变。
+- **并发写者读改写串行**：`patch-dsh-live-compact`（spine-auto）与 `patch-dsh-ops`（always-loaded）读写 `cordis.patch.yml` 前都拿同一目标旁的 `.hooks.lock`（原生 `fs.openSync(..., "wx")`）。先到者完成原子替换后释放，后到者重读；等锁超时失败不删别人的新鲜锁，30s 以上的陈旧锁才回收。runner 仍把两者排在不同梯队。
+- **控制台捕获**：并行 `run()` 共享 `globalThis.console`，用 `AsyncLocalStorage` 分流到各自日志；失败完整打印，不截成 160 字符尾巴。
+- **版本热路径**：TTL 命中只起一个轻量 Node；冷查询原生 `fetch` 替代 npm config + npm view 两次 CLI 冷启动；只有实际安装才探测缓存。默认 TTL 6h（环境变量 `DSH_UPDATE_TTL_MS` 可调，0=每次刷新），`DSH_UPDATE_CACHE` / `DSH_UPDATE_REGISTRY` / `DSH_UPDATE_TIMEOUT_MS` 便于隔离测试。
+- **渐进类型门禁**：`npm run typecheck` 用 TS 5.9 + `erasableSyntaxOnly` 检查全部活动 `.mts`。历史脚本未做完整类型迁移，暂关闭 strict/noImplicitAny/strictNullChecks；共享原语与新边界已有可擦除注解，后续可逐文件收紧。
+
 
 ## 已知坑（都踩过）
 
 - **干跑正则会漏匹配**：启动器里写的是 `call npm install  -g`（两个空格），写死单空格 `install -g` 会让干跑**真的执行一次全局安装**，进而把正在运行的服务端的 PTC runtime 路径打成悬空（`dsh-ptc-runtime-node/lib/process.js` MODULE_NOT_FOUND）。现在用 `install\s+-g`，并加了执行前门禁。
-- **CRLF + 纯 ASCII**：`.cmd` 必须 CRLF（仓库里保持 122 个 CR = 行数）**且只能含 ASCII 字节**。`.mts` 在仓库里统一 LF；正文编辑工具会把 `.cmd` 整篇改写成 LF，node 两种都能跑，但 cmd 解析器对 EOL 敏感，部署前必须转回。
+- **CRLF + 纯 ASCII**：`.cmd` 必须 CRLF（`file` 应报告 CRLF，CR 数等于行数）**且只能含 ASCII 字节**。`.mts` 在仓库里统一 LF；正文编辑工具可能把 `.cmd` 写成 LF，提交前用 `file` 与字节检查确认。
 - **`.cmd` 里别写中文注释**：cmd.exe 按固定块读取批处理文件，UTF-8 多字节字符被切断后，碎片会被当成命令执行 —— 实测报 `'完整启动:' is not recognized`、`'不跑补丁:'`、`'��下次冷启动生效。'` 等。功能不受影响（后续命令照跑），但满屏噪声、且说明解析器已经错位。解释性中文写在 `README.md` / `PATCHES.md`；失败由 `verify-launcher-channel.mts` 的「启动器纯 ASCII」项拦下（负向对照：把注释改回中文 → `900 bytes > 0x7f` FAIL）。
 - **转 CRLF 别逐行加 CR**：`perl -pi -e 's/\n/\r\n/'` 在已 CRLF 的行上会造出 `\r\r\n`（185 行 → 370 个 CR，`git diff` 变成整文件重写）。一次性 normalize 才对：`node -e "s.replace(/\r/g,'').replace(/\n/g,'\r\n')"`，再核对 `tr -cd '\015' | wc -c` 等于行数（`tr` 不解释 `\r`，写 `'\r'` 会变成数小写字母 r）、`file` 报 `with CRLF line terminators`。
 - **快路径的 `last-url.txt` 会残留**：服务被 `taskkill` 杀掉时引导器来不及删文件。无害——每次启动都先校验（2xx/3xx 才复用），失效就覆盖。

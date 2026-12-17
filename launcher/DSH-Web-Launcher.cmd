@@ -32,76 +32,52 @@ if not "%DSH_WEB_FASTOPEN%"=="0" if exist "%USERPROFILE%\.dsh\dsh-web-fastopen.m
     )
 )
 
-rem A non-writable npm cache makes npm fail outright and silently disables the update check, so probe it first and prepare a fallback cache.
-set "NPM_CACHE="
-for /f "delims=" %%c in ('npm config get cache 2^>nul') do set "NPM_CACHE=%%c"
-set "CACHE_OK="
-set "CACHE_BROKEN="
-set "NPMCACHE_ARG="
-if not defined NPM_CACHE goto :cache_ready
-set "PROBE=%NPM_CACHE%\_dsh_write_probe.tmp"
-(>"%PROBE%" echo probe) 2>nul
-if exist "%PROBE%" set "CACHE_OK=1"
-if defined CACHE_OK del "%PROBE%" >nul 2>&1
-if defined CACHE_OK goto :cache_ready
-set "CACHE_BROKEN=1"
-set "FALLBACK_CACHE=%LOCALAPPDATA%\dsh-npm-cache"
-if not exist "%FALLBACK_CACHE%" mkdir "%FALLBACK_CACHE%" >nul 2>&1
-set "NPMCACHE_ARG=--cache "%FALLBACK_CACHE%""
-echo [note] npm cache dir is not writable: %NPM_CACHE%
-echo        using fallback cache this run: %FALLBACK_CACHE%
-echo.
-:cache_ready
-
+rem --- UPDATE CHECK (2026-12-18) -----------------------------------------------------------------------
+rem   Native Node registry fetch + 6h per-channel TTL cache (%USERPROFILE%\.dsh-web-update-cache.json).
+rem   npm CLI is a cold-start/fallback path only: no npm config probe on every launch.
 echo [1/3] checking latest version - channel: %DSH_CHANNEL% ...
 set "LATEST="
-for /f "delims=" %%v in ('npm view @deepseek-ai/dsh@%DSH_CHANNEL% version %NPMCACHE_ARG% 2^>nul') do set "LATEST=%%v"
-
+if exist "%USERPROFILE%\.dsh\dsh-web-version.mts" for /f "usebackq delims=" %%v in (`node "%USERPROFILE%\.dsh\dsh-web-version.mts" %DSH_CHANNEL% 2^>nul`) do set "LATEST=%%v"
+if not defined LATEST for /f "delims=" %%v in ('npm view @deepseek-ai/dsh@%DSH_CHANNEL% version 2^>nul') do set "LATEST=%%v"
 if not defined LATEST (
-    if defined CACHE_BROKEN (
-        echo [warn] npm cache unwritable and the fallback cache failed too - cannot check for updates.
-    ) else (
-        echo [warn] cannot fetch the latest version - network or npm proxy unavailable? Starting the installed version.
-    )
+    echo [warn] cannot fetch the latest version - native registry and npm fallback unavailable; starting installed version.
     goto :boot
 )
 
 set "LAST="
 if exist "%MARKER%" for /f "usebackq delims=" %%v in ("%MARKER%") do set "LAST=%%v"
-
-rem Marker is written as "<channel> <version>": a channel switch re-evaluates even when the version string is unchanged, so a stale marker cannot skip it.
+rem Marker is written as "<channel> <version>": a channel switch re-evaluates even when the version string is unchanged.
 if "%LAST%"=="%DSH_CHANNEL% %LATEST%" (
     echo already on latest %LATEST% ^(channel %DSH_CHANNEL%^), skipping update.
     goto :boot
 )
 
 echo [2/3] updating dsh: %LAST% -^> %LATEST% ^(channel %DSH_CHANNEL%^) ...
-call npm install  -g @deepseek-ai/dsh@%LATEST% %NPMCACHE_ARG%
+call :prepare_cache
+call npm install -g @deepseek-ai/dsh@%LATEST% %NPMCACHE_ARG%
 if errorlevel 1 goto :upd_err
 >"%MARKER%" echo %DSH_CHANNEL% %LATEST%
 echo update complete, recorded %DSH_CHANNEL% %LATEST%.
 echo.
 
 :boot
-rem --- PATCH HOOKS (idempotent, parallel) --------------------------------------------------------------
-rem 2026-11-29: all 8 hooks run through run-hooks.mts in parallel (serial = 8 node cold starts, 647ms -> ~150ms).
-rem   One ordering constraint stays: run-hooks.mts runs patch-dsh-install-heal alone first, because it may
-rem   reinstall the whole global dsh tree and that would wipe patches the other hooks just applied. The other 7
-rem   touch disjoint files, so they run in parallel. A failing hook only warns (as before) and never blocks the start.
-rem   See PATCHES.md for why each hook exists; skip them all for one run: set DSH_SKIP_HOOKS=1
+rem --- PATCH HOOKS (idempotent; one Node scheduler) ----------------------------------------------------
+rem 2026-12-18: run-hooks.mts imports all 8 hooks in one process. install-heal runs alone first (it may reinstall
+rem   the global tree), then six disjoint plugin entry modules run in parallel, then dsh-ops runs last because
+rem   its profile write shares cordis.patch.yml with dsh-live-compact. A failing hook only warns; the start continues.
+rem   Set DSH_SKIP_HOOKS=1 to skip them all for one run.
 if not defined DSH_SKIP_HOOKS if exist "%USERPROFILE%\.dsh\run-hooks.mts" (
     node "%USERPROFILE%\.dsh\run-hooks.mts"
     if errorlevel 1 echo [warn] some patch hooks failed - see messages above; continuing to start.
 )
 
-rem bili co-resident-compressor scan (A, 2026-11-27): the only switch is env BILI_CONFLICT_SCAN=0 (bili reads
-rem   process.env; dsh 0.2.2-rc.5 never loads ~/.dsh/.env), so it must be set here and inherited by the dsh child.
+rem bili co-resident-compressor scan (A, 2026-11-27): the only switch is env BILI_CONFLICT_SCAN=0
+rem   (dsh never loads ~/.dsh/.env), so it must be set here and inherited by the dsh child.
 rem   "if not defined" keeps a user-level setting. Re-enable the scan: setx BILI_CONFLICT_SCAN 1, then restart.
 if not defined BILI_CONFLICT_SCAN set "BILI_CONFLICT_SCAN=0"
 
 echo [3/3] starting DSH Web - http://127.0.0.1:3080 ...
-rem dsh prints a single token-bearing login URL and only that URL passes auth; opening the bare http://127.0.0.1:3080 always 401s.
-rem dsh-web-boot.mts starts with --no-open, captures that URL and opens it in the default browser (single opener, avoids wrong/duplicate tabs).
+rem dsh prints a single token-bearing login URL and only that URL passes auth.
 if exist "%USERPROFILE%\.dsh\dsh-web-boot.mts" (
     start "DSH-Web" node "%USERPROFILE%\.dsh\dsh-web-boot.mts"
 ) else (
@@ -112,6 +88,24 @@ echo Started. The DSH-Web window shows server logs and the login URL; closing it
 echo If the browser did not open, copy the whole "dsh web: http://..." line from that window into it.
 echo.
 pause
+exit /b 0
+
+:prepare_cache
+set "NPM_CACHE="
+set "NPMCACHE_ARG="
+for /f "delims=" %%c in ('npm config get cache 2^>nul') do set "NPM_CACHE=%%c"
+if not defined NPM_CACHE exit /b 0
+set "PROBE=%NPM_CACHE%\_dsh_write_probe.tmp"
+(>"%PROBE%" echo probe) 2>nul
+if exist "%PROBE%" (
+    del "%PROBE%" >nul 2>&1
+    exit /b 0
+)
+echo [note] npm cache dir is not writable: %NPM_CACHE%
+set "FALLBACK_CACHE=%LOCALAPPDATA%\dsh-npm-cache"
+if not exist "%FALLBACK_CACHE%" mkdir "%FALLBACK_CACHE%" >nul 2>&1
+set "NPMCACHE_ARG=--cache "%FALLBACK_CACHE%""
+echo        using fallback cache this run: %FALLBACK_CACHE%
 exit /b 0
 
 :upd_err

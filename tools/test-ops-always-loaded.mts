@@ -4,7 +4,7 @@
 //
 // 用法：node tools/test-ops-always-loaded.mts
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,13 +16,13 @@ const HOOK_IN_REPO = join(HERE, '..', 'hooks', 'patch-dsh-ops.mts')
 const HOOK = existsSync(HOOK_IN_REPO) ? HOOK_IN_REPO : join(HERE, 'patch-dsh-ops.mts')
 const LIVE = process.env.DSH_CORDIS_PATCH ?? join(HOME, '.dsh', 'profiles', 'web', 'cordis.patch.yml')
 const OPS_LIB = join(dirname(LIVE), 'node_modules', 'dsh-ops', 'lib')
-const W = join(tmpdir(), 'ops-al-test')
-mkdirSync(W, { recursive: true })
+const W = mkdtempSync(join(tmpdir(), 'ops-al-test-'))
+process.on('exit', () => rmSync(W, { recursive: true, force: true }))
 const live = readFileSync(LIVE, 'utf8')
 let pass = 0
 let fail = 0
 
-function run(file, args, extraEnv) {
+function run(file, args, extraEnv = {}) {
   const env = { ...process.env, DSH_CORDIS_PATCH: file, DSH_BACKUP_DIR: join(W, 'backups'), DSH_OPS_LIB: OPS_LIB, ...(extraEnv ?? {}) }
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key]
   try {
@@ -39,7 +39,7 @@ function write(name, text) {
   return p
 }
 
-function check(name, cond, detail) {
+function check(name, cond, detail = '') {
   if (cond) { pass += 1; console.log('PASS  ' + name) } else { fail += 1; console.log('FAIL  ' + name + ' :: ' + (detail ?? '')) }
 }
 

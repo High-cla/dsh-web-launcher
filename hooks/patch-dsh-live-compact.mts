@@ -21,20 +21,18 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { argValue as readArg, backupStamp, findTopLevelBlock, indentOf, splitText as split, withFileLock } from './lib-atomic.mts'
 
-const argv = process.argv.slice(2)
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
+const argv = __argv
 const CHECK = argv.includes('--check')
-function argValue(flag) {
-  const at = argv.indexOf(flag)
-  if (at >= 0) return argv[at + 1]
-  const prefix = flag + '='
-  const hit = argv.find((arg) => arg.startsWith(prefix))
-  return hit === undefined ? undefined : hit.slice(prefix.length)
-}
+function argValue(flag) { return readArg(argv, flag) }
 const only = argValue('--only')
 if (only !== undefined && only !== 'gate' && only !== 'spine-auto') {
   console.error('FAIL  unknown --only ' + only + ' (expected gate or spine-auto)')
-  process.exit(1)
+  return (1)
 }
 const HOME = process.env.USERPROFILE || process.env.HOME || ''
 const DSH_HOME = process.env.DSH_HOME || join(HOME, '.dsh')
@@ -46,35 +44,6 @@ const CORDIS = process.env.DSH_CORDIS_PATCH || join(PROFILE_DIR, 'cordis.patch.y
 
 function fail(message) {
   throw new Error(message)
-}
-
-function backupStamp() {
-  return new Date().toISOString().replace(/[-:.]/g, '').replace(/Z$/, 'Z')
-}
-
-function split(text) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
-  const trailing = /\r?\n$/.test(text) || text === ''
-  const body = text.replace(/\r?\n$/, '')
-  return { eol, trailing, lines: body === '' ? [] : body.split(/\r?\n/) }
-}
-
-function indentOf(line) {
-  return /^(\s*)/.exec(line)[1]
-}
-
-function findTopLevelBlock(lines, id) {
-  const idRe = new RegExp('^-\\s*id:\\s*[\'"]?' + id + '[\'"]?\\s*$')
-  let start = -1
-  for (let i = 0; i < lines.length; i += 1) {
-    if (idRe.test(lines[i].trim())) { start = i; break }
-  }
-  if (start < 0) return null
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^-\s/.test(lines[i])) { end = i; break }
-  }
-  return { start, end }
 }
 
 // ---------- ① gate 代码补丁 ----------
@@ -103,6 +72,8 @@ async function patchGate() {
   const next = source.slice(0, m.index)
     + 'const PRESET_IDS = new Set([' + items.concat(want.map((id) => JSON.stringify(id))).join(', ') + '])'
     + source.slice(m.index + m[0].length)
+  // rename 会把目标换成新 inode，写完再 stat 必为 1；必须在替换前记录是否与 pnpm store 共享 inode。
+  const originalNlink = statSync(GATE).nlink
   mkdirSync(BACKUP_DIR, { recursive: true })
   const backup = join(BACKUP_DIR, 'gate.js.pre-' + backupStamp())
   copyFileSync(GATE, backup)
@@ -114,8 +85,6 @@ async function patchGate() {
     try { if (existsSync(tmp)) renameSync(tmp, GATE + '.failed-' + process.pid) } catch {}
     throw new Error('write failed (backup ' + backup + '): ' + (error instanceof Error ? error.message : String(error)))
   }
-  const nlink = statSync(GATE).nlink
-
   let ok = false
   let engine
   try {
@@ -141,7 +110,7 @@ async function patchGate() {
     copyFileSync(backup, GATE)
     fail('self-check failed, restored ' + backup + ': ' + JSON.stringify(engine))
   }
-  if (nlink > 1) console.warn('WARN  [gate] nlink=' + nlink + ' (hardlink not broken, verify store copy)')
+  if (originalNlink > 1) console.warn('WARN  [gate] original nlink=' + originalNlink + '; private rename broke the hardlink, store copy untouched')
   console.log('PATCH [gate] ' + GATE)
   console.log('      PRESET_IDS += ' + want.join(', '))
   console.log('      backup ' + backup)
@@ -183,7 +152,13 @@ const SPINE_HEADER = [
   '# 想恢复：setx DSH_SPINE_AUTO on（钩子跳过），或删掉下面这一整项。',
 ]
 
-function patchSpineAuto() {
+async function patchSpineAuto() {
+  // 与 dsh-ops.always-loaded 共用同一把目标锁：独立启动/并行运行时也串行化整个读取→校验→写回，避免最后写者覆盖先写者。
+  if (!existsSync(CORDIS)) return patchSpineAutoUnlocked()
+  return withFileLock(CORDIS, () => patchSpineAutoUnlocked())
+}
+
+function patchSpineAutoUnlocked() {
   if (!existsSync(CORDIS)) fail('[spine-auto] profile patch not found: ' + CORDIS)
   const raw = readFileSync(CORDIS, 'utf8')
   const { eol, trailing, lines } = split(raw)
@@ -277,4 +252,8 @@ for (const step of [{ id: 'gate', run: patchGate }, { id: 'spine-auto', run: pat
   }
 }
 console.log('dsh-live-compact: ' + results.map((r) => r.id + '=' + r.state).join(' ') + (CHECK ? ' (check)' : ''))
-process.exit(results.some((r) => r.state === 'FAIL' || r.state === 'NEED') ? 1 : 0)
+return (results.some((r) => r.state === 'FAIL' || r.state === 'NEED') ? 1 : 0)
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

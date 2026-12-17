@@ -20,16 +20,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { PatchError, argValue as readArg, backupStamp, errorText, findTopLevelBlock as findBlock, indentOf, splitText as split, withFileLock } from './lib-atomic.mts'
 
-const ARGV = process.argv.slice(2)
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
+const ARGV = __argv
 const CHECK = ARGV.includes('--check')
-function argValue(flag) {
-  const at = ARGV.indexOf(flag)
-  if (at >= 0) return ARGV[at + 1]
-  const prefix = flag + '='
-  const hit = ARGV.find((arg) => arg.startsWith(prefix))
-  return hit === undefined ? undefined : hit.slice(prefix.length)
-}
+function argValue(flag) { return readArg(ARGV, flag) }
 const ONLY = argValue('--only')
 const HOME = process.env.USERPROFILE || process.env.HOME || ''
 const DSH_HOME = process.env.DSH_HOME || join(HOME, '.dsh')
@@ -37,34 +35,8 @@ const PROFILE = argValue('--profile') || process.env.DSH_PROFILE || 'web'
 const PROFILE_DIR = process.env.DSH_PROFILE_DIR || join(DSH_HOME, 'profiles', PROFILE)
 const BACKUP_DIR = process.env.DSH_BACKUP_DIR || join(DSH_HOME, 'launcher-backups')
 
-class PatchError extends Error {
-  constructor(label, message) { super(message); this.label = label }
-}
 function fail(label, message) { throw new PatchError(label, message) }
-function backupStamp() { return new Date().toISOString().replace(/[-:.]/g, '') }
-
-function split(text) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
-  const trailing = /\r?\n$/.test(text) || text === ''
-  const body = text.replace(/\r?\n$/, '')
-  return { eol, trailing, lines: body === '' ? [] : body.split(/\r?\n/) }
-}
-function indentOf(line) { return /^(\s*)/.exec(line)[1] }
-function findBlock(lines, id) {
-  const idRe = new RegExp('^-\\s*id:\\s*[\'"]?' + id + '[\'"]?\\s*$')
-  let start = -1
-  for (let i = 0; i < lines.length; i += 1) {
-    if (idRe.test(lines[i].trim())) { start = i; break }
-  }
-  if (start < 0) return null
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^-\s/.test(lines[i])) { end = i; break }
-  }
-  return { start, end }
-}
 function makeBackupDir() { mkdirSync(BACKUP_DIR, { recursive: true }) }
-function errorText(error) { return error instanceof Error ? error.message : String(error) }
 
 // ============================================================================
 // 1) always-loaded — profile/cordis.patch.yml 的 dsh-ops.ops-ptc.alwaysLoaded
@@ -147,6 +119,12 @@ function inspectAlways(lines) {
 }
 
 async function patchAlwaysLoaded() {
+  const file = process.env.DSH_CORDIS_PATCH || join(PROFILE_DIR, 'cordis.patch.yml')
+  if (!existsSync(file)) return patchAlwaysLoadedUnlocked()
+  return withFileLock(file, () => patchAlwaysLoadedUnlocked())
+}
+
+async function patchAlwaysLoadedUnlocked() {
   const overrideRaw = (process.env.DSH_OPS_ALWAYS_LOADED ?? '').trim()
   if (['off', '0', 'false', 'no'].includes(overrideRaw.toLowerCase())) {
     console.log('SKIP  [ops-al] DSH_OPS_ALWAYS_LOADED=off (清单由用户自己维护)')
@@ -185,7 +163,7 @@ async function patchAlwaysLoaded() {
         const suffix = keepUnknown
           ? ' 已不在 PTC_LOADABLE_TOOLS，但 DSH_OPS_KEEP=1 保留'
           : ' 已不在 PTC_LOADABLE_TOOLS（上游改名或转为 resident）'
-        console.log((keepUnknown ? 'DROP  [ops-al] ' : 'DROP  [ops-al] ') + name + suffix)
+        console.log('DROP  [ops-al] ' + name + suffix)
         if (keepUnknown) kept.push(name)
       }
     }
@@ -194,10 +172,15 @@ async function patchAlwaysLoaded() {
   if (target.length === 0) fail(AL_LABEL, '对齐后清单为空，拒绝写入（上游可能改名了，先人工确认）')
   if (target.length !== wanted.length) console.log('      [ops-al] 目标清单 ' + wanted.length + ' 项 -> 对齐后 ' + target.length + ' 项: ' + target.join(', '))
 
+  // 懒加载：SKIP/--check 路径不做 CommonJS yaml 的冷导入，只有准备写盘或写后回读才需要解析器。
   let yamlLib = null
-  try { yamlLib = createRequire(join(PROFILE_DIR, 'package.json'))('yaml') } catch { yamlLib = null }
-  if (yamlLib === null) console.error('      WARN [ops-al] 找不到 dsh 自带的 yaml，跳过语法校验')
+  let yamlReady = false
   const yamlError = (text) => {
+    if (!yamlReady) {
+      yamlReady = true
+      try { yamlLib = createRequire(join(PROFILE_DIR, 'package.json'))('yaml') } catch { yamlLib = null }
+      if (yamlLib === null) console.error('      WARN [ops-al] 找不到 dsh 自带的 yaml，跳过语法校验')
+    }
     if (yamlLib === null) return null
     try { yamlLib.parse(text); return null } catch (error) { return String(error.message).split('\n')[0] }
   }
@@ -592,7 +575,7 @@ function patchResident() {
 
 // ============================================================================
 // 4) catalog-always-loaded — dsh-ops/lib/publication/ptc.js 三处，让 catalog 模式兑现 alwaysLoaded
-// DSH_OPS_PUBLICATION 覆盖目标。已含标记则跳过（半补丁需人工核，不猜）。
+// DSH_OPS_PUBLICATION 覆盖目标。只有完整的新形态 + 标记才 SKIP；仅有标记或只有部分新形态均 FAIL，不写盘。
 // ============================================================================
 const CAT_LABEL = 'ops-catalog-al'
 const CAT_MARK = '// [ops-catalog-always-loaded]'
@@ -610,11 +593,18 @@ function patchCatalogAlwaysLoaded() {
     return 0
   }
   const text = readFileSync(target, 'utf8')
-  if (text.includes(CAT_MARK)) {
-    console.log('SKIP  [ops-catalog-al] patch marker already present')
+  const hasMarker = text.includes(CAT_MARK)
+  const newForms = [CAT_NEW_RESIDENT, CAT_NEW_POOL, CAT_NEW_SURFACE]
+  const oldForms = [CAT_OLD_RESIDENT, CAT_OLD_POOL, CAT_OLD_SURFACE]
+  const fullyPatched = hasMarker && newForms.every((s) => text.includes(s)) && oldForms.every((s) => !text.includes(s))
+  if (fullyPatched) {
+    console.log('SKIP  [ops-catalog-al] complete patched form + marker verified')
     return 0
   }
-  if (!text.includes(CAT_OLD_RESIDENT) || !text.includes(CAT_OLD_POOL) || !text.includes(CAT_OLD_SURFACE)) {
+  if (hasMarker || newForms.some((s) => text.includes(s)) || oldForms.some((s) => !text.includes(s))) {
+    fail(CAT_LABEL, 'inconsistent partial patch (marker=' + hasMarker + ', new=' + newForms.filter((s) => text.includes(s)).length + '/3, old=' + oldForms.filter((s) => text.includes(s)).length + '/3); restore upstream and rerun: ' + target)
+  }
+  if (!oldForms.every((s) => text.includes(s))) {
     fail(CAT_LABEL, 'anchor not found in ' + target + ' (dsh-ops version changed?)')
   }
   if (CHECK) {
@@ -681,12 +671,14 @@ function patchUserIndexCbm() {
   }
   const ids = new Set(doc.tools.filter((item) => item !== null && typeof item === 'object' && typeof item.id === 'string').map((item) => item.id))
   const missing = CBM_ENTRIES.filter((entry) => !ids.has(entry.id))
-  if (missing.length === 0) {
-    console.log('SKIP  [ops-user-index-cbm] all 16 codebase-memory catalog entries already present')
+  const needsVersion = doc.version !== 2
+  if (missing.length === 0 && !needsVersion) {
+    console.log('SKIP  [ops-user-index-cbm] version 2 and all 16 codebase-memory catalog entries already present')
     return 0
   }
   if (CHECK) {
-    console.log('NEED  [ops-user-index-cbm] add ' + missing.map((entry) => entry.id).join(', ') + ' to ' + target)
+    const add = missing.length ? ' add ' + missing.map((entry) => entry.id).join(', ') : ''
+    console.log('NEED  [ops-user-index-cbm]' + (needsVersion ? ' version ' + doc.version + ' -> 2;' : '') + add + ' in ' + target)
     return 1
   }
   const updated = { ...doc, version: 2, tools: [...doc.tools, ...missing] }
@@ -710,7 +702,7 @@ function patchUserIndexCbm() {
     copyFileSync(backup, target)
     fail(IDX_LABEL, 'read-back validation failed; restored ' + backup + ': ' + errorText(error))
   }
-  console.log('PATCH [ops-user-index-cbm] added ' + missing.length + ' entries to ' + target + '; backup: ' + backup)
+  console.log('PATCH [ops-user-index-cbm] ' + (needsVersion ? 'version ' + doc.version + ' -> 2; ' : '') + 'added ' + missing.length + ' entries to ' + target + '; backup: ' + backup)
   return 0
 }
 
@@ -726,7 +718,7 @@ const STEPS = [
 ]
 if (ONLY !== undefined && !STEPS.some((step) => step.id === ONLY)) {
   console.error('FAIL  [dsh-ops] unknown --only ' + ONLY + ' (expected ' + STEPS.map((step) => step.id).join(', ') + ')')
-  process.exit(1)
+  return (1)
 }
 const results = []
 for (const step of STEPS) {
@@ -741,4 +733,8 @@ for (const step of STEPS) {
   }
 }
 console.log('dsh-ops: ' + results.map((r) => r.id + '=' + r.state).join(' ') + (CHECK ? ' (check)' : ''))
-process.exit(results.every((r) => r.state === 'OK') ? 0 : 1)
+return (results.every((r) => r.state === 'OK') ? 0 : 1)
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

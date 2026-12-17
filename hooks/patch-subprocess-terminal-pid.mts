@@ -7,9 +7,12 @@
 import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 
+import { isMainModule } from './lib-atomic.mts'
+
+export async function run(__argv = process.argv.slice(2)) {
 const APPDATA = process.env.APPDATA || join(process.env.USERPROFILE || process.env.HOME || '', 'AppData', 'Roaming');
 const LIB = process.env.DSH_SUBPROCESS_LOCAL_LIB || join(APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-subprocess-local', 'lib', 'index.js');
-if (!existsSync(LIB)) { console.error('[terminal-patch] 宿主文件不存在: ' + LIB); process.exit(1); }
+if (!existsSync(LIB)) { console.error('[terminal-patch] 宿主文件不存在: ' + LIB); return (1); }
 
 const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
 const bak = join(process.env.USERPROFILE || process.env.HOME || '', '.dsh', 'launcher-backups', 'subprocess-local-index.js.pre-terminal-' + stamp + '.bak');
@@ -24,7 +27,7 @@ if (readFileSync(LIB, 'utf8').includes(PID_MARK)) {
   console.log('[terminal-pid] 补丁已存在，跳过');
 } else {
   const idx = lines.findIndex((l) => l.trim() === PID_ANCHOR);
-  if (idx < 0) { console.error('[terminal-pid] 锚点未找到（this.pid = terminal.pid;），上游已改结构，需重新定位'); process.exit(1); }
+  if (idx < 0) { console.error('[terminal-pid] 锚点未找到（this.pid = terminal.pid;），上游已改结构，需重新定位'); return (1); }
   const pad = (lines[idx].match(/^\s*/) || [''])[0];
   const block = [
     pad + '/* ' + PID_MARK + ' node-pty 1.2.0-beta.15 构造期 pid 恒为 0，真 pid 在 ready_datapipe 之后才发布； */',
@@ -59,9 +62,9 @@ if (text2.includes(DLL_MARK)) {
 } else {
   lines = text2.split('\n');
   const i = lines.findIndex((l) => l.includes('useConptyDll: true'));
-  if (i < 0) { console.error('[conpty-dll] 锚点未找到（useConptyDll: true），上游已改结构，需重新定位'); process.exit(1); }
+  if (i < 0) { console.error('[conpty-dll] 锚点未找到（useConptyDll: true），上游已改结构，需重新定位'); return (1); }
   const before = lines[i];
-  if (!before.includes('platform === "win32" ?')) { console.error('[conpty-dll] 该行结构已变，拒绝改写: ' + before.trim()); process.exit(1); }
+  if (!before.includes('platform === "win32" ?')) { console.error('[conpty-dll] 该行结构已变，拒绝改写: ' + before.trim()); return (1); }
   const pad = (before.match(/^\s*/) || [''])[0];
   const after = before.replace('platform === "win32" ?', 'platform === "win32" && process.env.DSH_CONPTY_DLL === "1" ?');
   lines.splice(i, 0, pad + '/* ' + DLL_MARK + ' 打包控制台宿主在本机只吐 23 字节初始化序列、不执行命令；默认改用系统 conhost，DSH_CONPTY_DLL=1 可回退 */');
@@ -74,4 +77,8 @@ if (text2.includes(DLL_MARK)) {
 const final = readFileSync(LIB, 'utf8');
 const ok = final.includes(PID_MARK) && final.includes(DLL_MARK) && final.includes('process.env.DSH_CONPTY_DLL === "1"');
 console.log('[terminal-patch] patched=' + patched + ' selfCheck=' + (ok ? 'OK' : 'FAIL'));
-process.exit(ok ? 0 : 1);
+return (ok ? 0 : 1);
+
+}
+
+if (isMainModule(import.meta.url)) process.exit(await run())

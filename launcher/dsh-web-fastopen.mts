@@ -25,7 +25,7 @@ if (!/^https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+$/.test(raw)) bail('url file has n
 let target
 try { target = new URL(raw) } catch { bail('url file is not a url') }
 
-function probe(url) {
+function probe(url: URL): Promise<number> {
   return new Promise((resolve) => {
     const req = request({
       protocol: url.protocol,
@@ -46,9 +46,10 @@ function probe(url) {
 const status = await probe(target)
 if (!(status >= 200 && status < 400)) bail('probe returned ' + status + ' (stale token or server stopped)')
 
+const noOpen = (process.env.DSH_WEB_FASTOPEN_NOOPEN || '').trim() === '1'
 try {
   // 测试用: DSH_WEB_FASTOPEN_NOOPEN=1 只验证不弹窗。
-  if ((process.env.DSH_WEB_FASTOPEN_NOOPEN || '').trim() !== '1') {
+  if (!noOpen) {
     spawn('cmd', ['/c', 'start', '', raw], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
   }
 } catch (error) {
@@ -56,5 +57,5 @@ try {
   console.log('[fastopen] open this URL manually: ' + raw)
   process.exit(1)
 }
-console.log('[fastopen] reused the running server on port ' + (target.port || '80') + ' (HTTP ' + status + ') - opened the login URL')
+console.log('[fastopen] reused the running server on port ' + (target.port || '80') + ' (HTTP ' + status + ') - ' + (noOpen ? 'NOOPEN (validated only, browser not opened)' : 'opened the login URL'))
 process.exit(0)

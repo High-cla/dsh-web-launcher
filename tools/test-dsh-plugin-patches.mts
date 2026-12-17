@@ -3,7 +3,7 @@
 // 子补丁失败不短路其它子补丁。所有写入只发生在临时副本；不碰真实 profile。
 // 用法：node tools/test-dsh-plugin-patches.mts
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,15 +15,14 @@ function hookPath(name) {
 }
 const LIVE = hookPath('patch-dsh-live-compact.mts')
 const OPS = hookPath('patch-dsh-ops.mts')
-const W = join(tmpdir(), 'dsh-plugin-patches-test')
-rmSync(W, { recursive: true, force: true })
-mkdirSync(W, { recursive: true })
+const W = mkdtempSync(join(tmpdir(), 'dsh-plugin-patches-test-'))
+process.on('exit', () => rmSync(W, { recursive: true, force: true }))
 let pass = 0
 let fail = 0
-function check(name, cond, detail) {
+function check(name, cond, detail = '') {
   if (cond) { pass += 1; console.log('PASS  ' + name) } else { fail += 1; console.log('FAIL  ' + name + ' :: ' + (detail ?? '')) }
 }
-function run(hook, args, extraEnv) {
+function run(hook, args, extraEnv = {}) {
   const env = { ...process.env, ...(extraEnv ?? {}) }
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key]
   try {
@@ -73,7 +72,7 @@ const CORDIS_BASE = [
   '      alwaysLoaded: ["glob"]',
   '',
 ].join('\n')
-const liveEnv = (gate, cordis, extra) => ({ DSH_LIVE_COMPACT_GATE: gate, DSH_CORDIS_PATCH: cordis, DSH_BACKUP_DIR: join(W, 'live-backups'), ...(extra ?? {}) })
+const liveEnv = (gate, cordis, extra = {}) => ({ DSH_LIVE_COMPACT_GATE: gate, DSH_CORDIS_PATCH: cordis, DSH_BACKUP_DIR: join(W, 'live-backups'), ...(extra ?? {}) })
 
 // L1 gate --check NEED 且不改文件，只运行 gate
 const gate1 = write('live-1/gate.mjs', GATE_STUB)
@@ -160,7 +159,7 @@ const bkDir = envOps.DSH_BACKUP_DIR
 const bkCount = () => existsSync(bkDir) ? readdirSync(bkDir).filter((n) => n.startsWith('ops-tools.user.json.pre-ops-user-index-cbm-')).length : 0
 const beforeBk = bkCount()
 const o2 = run(OPS, [], envOps)
-check('O2 idempotent later subpatch SKIP, bytes and backup count unchanged', o2.code === 1 && o2.out.includes('SKIP  [ops-user-index-cbm] all 16') && /user-index-cbm=OK/.test(o2.out) && readFileSync(idx1, 'utf8') === idxBytes && bkCount() === beforeBk && beforeBk === 1, o2.out.trim() + ' bk=' + beforeBk)
+check('O2 idempotent later subpatch SKIP, bytes and backup count unchanged', o2.code === 1 && o2.out.includes('version 2 and all 16') && /user-index-cbm=OK/.test(o2.out) && readFileSync(idx1, 'utf8') === idxBytes && bkCount() === beforeBk && beforeBk === 1, o2.out.trim() + ' bk=' + beforeBk)
 
 // O3 --only 定向：只跑最后一项且已是目标 → 0；输出不含其它子补丁摘要
 const o3 = run(OPS, ['--only=user-index-cbm', '--check'], envOps)
