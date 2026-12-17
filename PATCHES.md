@@ -1,6 +1,7 @@
 # 补丁台账
 
-核验基线：`@deepseek-ai/dsh@0.2.2-rc.5`、`@earendil-works/pi-ai@1.5.2`、`@sunjuntao/dsh-prompt-library@1.0.0`、`dsh-live-compact@1.1.12`（核验日期 2026-11-22）。
+核验基线（最近）：`@deepseek-ai/dsh@0.3.0-rc.4`（next）、`@earendil-works/pi-ai@1.10.0`、`@sunjuntao/dsh-prompt-library@1.1.0`、`dsh-live-compact@1.1.22`、`dsh-ops@0.5.8`、`billion-context@0.1.219`、`fastctx@0.2.6`、`node-pty@1.2.0-beta.15`（核验日期 2026-12-17；13 个补丁均仍有效，未发现上游修复）。
+历史基线：`@deepseek-ai/dsh@0.2.2-rc.5`、`@earendil-works/pi-ai@1.5.2`、`@sunjuntao/dsh-prompt-library@1.0.0`、`dsh-live-compact@1.1.12`（核验日期 2026-11-22）。下文各节记录的版本、耗时与输出是当时证据，保留原文；当前状态以标注 2026-12-17 的补记为准。
 
 **核验方法**：把目标包的**纯净 npm 包**拉下来解压，与已装文件逐字 diff。这样才能区分两件容易混淆的事：
 
@@ -9,8 +10,8 @@
 
 ```bash
 T="C:/Users/<you>/AppData/Local/Temp/dsh-pristine"
-npm pack @deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.5 --pack-destination "$T"
-tar -xzf "$T/deepseek-ai-dsh-llm-pi-ai-0.2.2-rc.5.tgz" -C "$T/x"
+npm pack @deepseek-ai/dsh-llm-pi-ai@0.3.0-rc.4 --pack-destination "$T"
+tar -xzf "$T/deepseek-ai-dsh-llm-pi-ai-0.3.0-rc.4.tgz" -C "$T/x"
 diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js"
 ```
 
@@ -29,7 +30,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 | `patch-live-compact-auto-off.mts` | spine 超窗交棒官方大压缩，被 bili 无条件拒绝并刷 warn | `profiles/web/cordis.patch.yml` 的 `compaction-spine` 项 | 上游默认 `auto: true`（`dsh-live-compact/settings.js`） |
 | `patch-ptc-preset.mts` | ops-ptc 预设片段四处本机化：① win32 上官方 `tool-bash` 被 `disabled` → 换成 `isolate.shell` 组 + `dsh-gitbash-shell/shell`；② `compaction-basic` 显式 `auto:false` + `thresholdRatio:0.85`（压缩交棒 live-compact/bili）；③ delegation 组补 `tool-ralph`；④ 启用 `workflow-ptc`（Ralph 的 `workflowEngine` 提供者，`tool-workflow` 仍 disabled） | `profiles/web/node_modules/dsh-ops/presets/ops-ptc.patch.yml` | 生成副本，行为同上游 `@deepseek-ai/dsh-web-app/presets/ptc.patch.yml` |
 | `patch-ops-always-loaded.mts` | ops-ptc 的 7 个常用 PTC API 每轮先 `ops_load_sdk` 才可用；热重载 remount 又把 `selected` 归零，税反复交 | `profiles/web/cordis.patch.yml` 的 `dsh-ops` → `ops-ptc.alwaysLoaded` | 无上游锚点（纯用户层配置，上游不认识该键的默认值） |
-| `patch-ops-resident-fastctx-run.mts` | fastctx shell 家族 5 个（run + run_background/job_output/job_kill/job_list）与 billion-context 8 个（compress/decompress/search_context/acp_status/absorb/acp_retire/acp_restore/acp_rewrite）在 ops-ptc 下被 surface lock 隐藏 | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名） |
+| `patch-ops-resident-fastctx-run.mts` | fastctx shell 家族 5 个（run + run_background/job_output/job_kill/job_list）与 billion-context 活跃 7 个（compress/decompress/search_context/acp_status/acp_cache/absorb/acp_read_original_image）在 ops-ptc 下被 surface lock 隐藏；2026-12-17 起同时剪除旧版误注入的 acp_retire/acp_restore/acp_rewrite | `profiles/web/node_modules/dsh-ops/lib/ptc/surface-lock.js` 的 `LOCK_ALWAYS_VISIBLE` | dsh-ops 无「常驻 host 工具」配置键（`alwaysLoaded` 只收 OPS API 名）；bili 的注册名单随 config 变，当前配置下的活跃清单见 §12 |
 | `patch-ops-catalog-always-loaded.mts` | dsh-ops 0.5.8 的 catalog 模式把 resident 写死为空集，`ops-ptc.alwaysLoaded` 7 项失效 | `profiles/web/node_modules/dsh-ops/lib/publication/ptc.js` 的 resident/pool/surfaceFor | 上游 catalog 模式尚未兑现 alwaysLoaded（`probe=resident` 只发 discover/tool_info） |
 | `patch-ops-user-index-cbm.mts` | 工具目录向导会整份重写 `ops-tools.user.json`，手工保留的 16 条 codebase-memory 目录条目被清掉 | `~/.dsh/ops-tools.user.json`（v2 `tools[]` 的 host 条目，按 id 补齐、不覆盖同 id） | 无上游钩子；目录文件是用户层配置，向导不保留 cbm 条目 |
 | `patch-iot-seams-memo.mts` | 不是功能 bug：启动期两次 `execSync("npm root -g")` 堵主线程 404ms | `D:/git/IoT-items-of-thoughts/dsh-plugin-iot-thinking/lib/seams.mjs`（profile 里是 symlink） | 自建插件，无 npm 纯净包可比 |
@@ -230,14 +231,16 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 失效判据：dsh 装载期再报 `bad indentation`；或 `--check` 对「内联值 + 孤儿块」的文件返回 SKIP；或 `test-ops-always-loaded.mts` 的 T16/T18 变红。
 
 
-### 12. patch-ops-resident-fastctx-run.mts（2026-12-15 新增：fastctx shell 常驻 ops-ptc）
+### 12. patch-ops-resident-fastctx-run.mts（2026-12-15 新增；2026-12-17 校正 bili 名单并剪除失效注入）
 
 - 症状：ops-ptc 的 surface lock（`dsh-ops/lib/ptc/surface-lock.js:116` 的 `visible = LOCK_ALWAYS_VISIBLE ∪ LOCK_OFFICIAL_TOOLS ∪ keep()`）隐藏所有继承工具；fastctx MCP 的 `mcp__fastctx__run` 即使写进 v2 用户目录（`~/.dsh/ops-tools.user.json` 的 host 条目 `fastctx-run` → `target: mcp__fastctx__run`）也只在 `ops_discover_tool` 选中后放开，新会话每轮都要重选，不是常驻。
-- 做法：把 fastctx shell 家族 5 个名字加进 `LOCK_ALWAYS_VISIBLE`（`surface-lock.js:22`）：`['subagent', 'subagent_fork', 'subagent-control', 'mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']`。其中 run 是普通命令，其余 4 个管理后台任务（run 上限 4 分钟，长任务必须后台）。**2026-12-15 扩展**：同文件 `LOCK_ALWAYS_VISIBLE` 追加 billion-context 的 8 个工具名 `['compress', 'decompress', 'search_context', 'acp_status', 'absorb', 'acp_retire', 'acp_restore', 'acp_rewrite']`（billion-context 在 profile bundle 里已挂载并注入提示词，但其工具名不带 ops_ 前缀，同样被 surface lock 隐藏；名称未注册时无副作用）。同名工具未挂载时无副作用（只有出现在 `restrictable` 的名字才被 deny 过滤）；v2 目录条目保留作可发现性与兜底。
-- 幂等/写入纪律：已含该名 → `SKIP` exit 0；`--check` 需补时 exit 1；备份 `launcher-backups/surface-lock.js.pre-ops-resident-<ts>` → 写 `.tmp-ops-resident-<pid>` → rename → 回读校验，失败回滚。
+- 做法（2026-12-17 校正后）：把 fastctx shell 家族 5 个与 billion-context 当前配置下实际注册的 7 个名字加进 `LOCK_ALWAYS_VISIBLE`（`surface-lock.js:22`）。fastctx5 = `['mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']`（run 是普通命令，其余 4 个管理后台任务，run 上限 4 分钟，长任务必须后台）；bili7 = `['compress', 'decompress', 'search_context', 'acp_status', 'acp_cache', 'absorb', 'acp_read_original_image']`。已有名字保留原顺序，只追加缺失、剪除 RETIRED 三名的残余；其他钩子/用户加的外来名字不碰；v2 目录条目保留作可发现性与兜底。曾于 2026-12-15 按工具表追加的 8 个里含 3 个本机未注册的名字，已纠正，见下条。
+- 2026-12-17 名单校正（旧版把文档工具表当成注册表，误加 3 个未启用工具）：已装 billion-context@0.1.219 源码里 `ACP_TOOL_NAMES` 只有 `COMPRESS` / `DECOMPRESS` / `SEARCH_CONTEXT` / `ACP_STATUS` / `ACP_CACHE`；插件清单再按配置追加 `absorb`（`compress.absorb.enabled===true`）、`acp_read_original_image`（`imageRescale` 未设默认开）、`rules` / `ccr`（未启用）与 `blockOps` 的 `acp_retire` / `acp_restore` / `acp_rewrite`（仅 `compress.blockOps?.enabled===true` 时注册）。本机 `~/.config/billion-context/billion-context.json` 的 `compress` 只有 injectNudge/preserveRecentMessages/externalSummary/nudgeGrowthTokens/absorb/minSummaryLength/protectedTools/protectedLatestTools，`absorb={enabled:true}`，无 `rules` / `ccr` / `blockOps` / `imageRescale`。故活跃 7 个如上；旧版写入的 `acp_retire` / `acp_restore` / `acp_rewrite` 在本机未注册，调用会被拒（`compress.blockOps.enabled is not true`），现由钩子从 `LOCK_ALWAYS_VISIBLE` 剪除，同时补入 `acp_cache` / `acp_read_original_image`。若以后启用 blockOps/rules/ccr 或设 `BILI_IMAGE_RESCALE=0`，需同步改钩子里的 `BILI_NAMES`（名单是「当前配置下的注册清单」，不是永远固定的全集）。
+- 幂等/写入纪律：missing 为空且无 RETIRED → `SKIP` exit 0；`--check` 有任一变更时 exit 1 并同时列出 add / remove；apply 保留存量名字顺序，只重写 `LOCK_ALWAYS_VISIBLE` 的引号字符串（单/双引号都识别，统一写成单引号），列表外文本字节不动。备份 `launcher-backups/surface-lock.js.pre-ops-resident-<ts>` → 写 `.tmp-ops-resident-<pid>` → rename → 回读校验，失败回滚；锚点缺失 `FAIL` exit 1。
 - 逃生舱：`DSH_PROFILE`（默认 web）、`DSH_OPS_SURFACE_LOCK`（目标路径覆盖）、`DSH_BACKUP_DIR`。
 - 生效：dsh-ops 模块在 DSH 启动时加载，本钩子在启动器钩子阶段先改盘；需**重启 DSH** 才在运行进程里生效（ESM 模块缓存不会热替换常量）。
 - 复验（2026-12-15）：`node %USERPROFILE%\.dsh\patch-ops-resident-fastctx-run.mts --check` → `NEED` 1（改前）/ `SKIP` 0（改后）；应用输出 `PATCH [ops-resident] added mcp__fastctx__run to LOCK_ALWAYS_VISIBLE; backup: launcher-backups\surface-lock.js.pre-ops-resident-20261215T090155Z`；模块导入 `LOCK_ALWAYS_VISIBLE` = `["subagent","subagent_fork","subagent-control","mcp__fastctx__run"]`；`node --check run-hooks.mts` → exit 0；`dsh --profile web --dump-config` → exit 0、stderr 空。
+- 复验（2026-12-17，dsh 0.3.0-rc.4 / dsh-ops 0.5.8）：新增 `tools/test-ops-resident.mts` 对旧钩子 RED 6 pass / 7 fail（exit 1），新钩子 GREEN 13 pass / 0 fail（仓库与运行时副本都跑）。真机先 `--check` → `NEED [ops-resident] add acp_cache, acp_read_original_image; remove acp_retire, acp_restore, acp_rewrite in LOCK_ALWAYS_VISIBLE`（exit 1）；apply → `PATCH [ops-resident] add acp_cache, acp_read_original_image; remove acp_retire, acp_restore, acp_rewrite in LOCK_ALWAYS_VISIBLE; backup: ...\launcher-backups\surface-lock.js.pre-ops-resident-20261217T152637Z`（exit 0）；再 `--check` → `SKIP`（exit 0）。实读 `surface-lock.js:22` = `['subagent', 'subagent_fork', 'subagent-control', 5 个 mcp__fastctx__* 名, 'compress', 'decompress', 'search_context', 'acp_status', 'absorb', 'acp_cache', 'acp_read_original_image']`（共 15 项，无 RETIRED）；`node --check` exit 0；`run-hooks.mts` → `hooks: 13/13 ok in 481ms` exit 0；`verify-launcher-channel.mts` → 全部通过（10 项）exit 0；运行时副本 `test-ops-resident` 13/13、`test-ops-catalog-always-loaded` 9/9、`test-ops-user-index-cbm` 12/12、`test-ops-always-loaded` 21/21、`test-install-heal` 8/8。resident 是行为变更门禁，另两套新测试是已有钩子的回归护栏。生效需重启 DSH（ESM 模块缓存）。
 - 失效判据：新会话首步 SDK 没有 `mcp__fastctx__run` 绑定（且 `fastctx-run` 目录条目可见）→ 检查 dsh-ops 升级是否覆盖了 `surface-lock.js`（钩子应在下次启动重打）或 `LOCK_ALWAYS_VISIBLE` 不再被 surface lock 使用。
 - 注意：修改的是 `node_modules/dsh-ops` 安装副本；dsh-ops 升级会覆盖，但启动钩子每次启动重打；若上游改结构导致 `RE` 找不到赋值，钩子 `FAIL` 退出 1（启动器只告警不阻塞），需按新代码调整钩子或等上游提供配置项。
 
@@ -250,6 +253,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 生效：需重启 DSH（ESM 模块缓存不热替换常量）。
 - 复验（2026-12-15）：`--check` NEED 1 → 应用 `PATCH [ops-catalog-al] catalog mode honors alwaysLoaded; backup: launcher-backups\publication-ptc.js.pre-ops-catalog-al-20261215T090932Z` → 再查 `SKIP` 0；`node --check publication/ptc.js` SYNTAX=0；diff 三处与预期一致。
 - 失效判据：新会话首步 SDK 没有 `ops_glob/ops_grep/ops_read_files/ops_stat/ops_edit_file/ops_write_file/ops_diff`（且配置 alwaysLoaded 仍含 7 项）→ 检查 dsh-ops 是否升级覆盖（下次启动钩子重打）或上游改了 `publication/ptc.js` 结构使锚点失配（钩子会 FAIL）。
+- 自检护栏（2026-12-17 新增）：`node tools/test-ops-catalog-always-loaded.mts` → 9 pass / 0 fail（exit 0；旧钩子本已通过，属回归护栏，不是行为变更 RED）。在临时 publication-ptc.js 上断言 --check NEED、三处改写、旧形态消失、`node --check` 有效、备份生成、幂等 SKIP、仅有 marker 的半补丁保持不动、缺锚点 FAIL 不写盘且不新增备份、缺目标 SKIP。根目录与运行时 `~/.dsh/` 副本均通过。
 
 ### 14. patch-ops-user-index-cbm.mts（2026-12-15 新增：启动时补齐 codebase-memory 目录条目）
 
@@ -259,6 +263,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 逃生舱/参数：`DSH_OPS_USER_INDEX`（目标文件）、`DSH_BACKUP_DIR`（备份目录）、`DSH_HOME`。
 - 生效与验证（2026-12-15）：`node --check` hook/run-hooks exit 0；apply 输出 `PATCH [ops-user-index-cbm] added 16 entries …`（备份 `ops-tools.user.json.pre-ops-user-index-cbm-20261215T111322Z`）；再次运行与 `--check` 均 `SKIP`；`parseToolIndex` 得 user 64 条（48 host + 16 cbm），与 bundled 17 条无 clash、无 dup id/target；全部 `mcp__codebase_memory__*` target 正确。需重启 DSH 让目录索引重新加载。
 - 失效判据：向导重写后新会话仍找不到 cbm 目录条目 → 检查 `run-hooks.mts` REST 是否包含 `patch-ops-user-index-cbm`，以及目标 JSON 是否仍为 v2 结构。
+- 自检护栏（2026-12-17 新增）：`node tools/test-ops-user-index-cbm.mts` → 12 pass / 0 fail（exit 0；旧钩子本已通过，属回归护栏）。用 DSH_OPS_USER_INDEX 指向临时 JSON、DSH_BACKUP_DIR 指向临时备份目录，断言缺目标 SKIP、非法 JSON/非数组 tools/缺 version 时 FAIL 且字节不动、--check NEED 不写盘、apply 保留原条目与顺序并追加 16 条 host（id/kind/target=mcp__codebase_memory__*）、version 2、备份 +1 且临时文件清理、幂等 SKIP、同 id 用户定制条目不覆盖不重复只补 15、v1 升 v2 并补齐。根目录与运行时 `~/.dsh/` 副本均通过。
 
 ## 启动提速（2026-11-29：实测 9.0s → 7.1s；重复启动 ~0.9s）
 
@@ -274,7 +279,7 @@ diff -u "$T/x/package/lib/index.js" "%APPDATA%/npm/node_modules/@deepseek-ai/dsh
 - 为什么 shell 层这么贵：`bash -c true` 185ms / `bash -lc true` **356ms** / `node -e 0` 78ms。`-l` 会 source `~/.bashrc`（含 `winpath.sh`），之后还要跑 npm 的 bash shim 再找一次 node。
 - 快路径：`dsh-web-boot.mts` 抓到 token URL 后写 `%LOCALAPPDATA%\dsh-web\last-url.txt`，服务退出时删除。启动器**第一步**（更新检查之前）就校验这个 URL：HTTP 2xx/3xx（dsh 实测 **303** = 认证通过后跳应用根）→ 开浏览器 `exit /b 0`；401/连接拒绝 → 走完整启动。窗口被 `taskkill` 杀掉时文件可能残留，但每次都校验，残留无害（下次就绪时被覆盖）。
 - 强制完整启动：`set DSH_WEB_FASTOPEN=0`。干跑验证器也靠这一条（否则沙箱里被 echo 替换的 `node` 调用留下 errorlevel 0，启动器会提前退出——这是本次实测踩到的坑，已在 `tools/verify-launcher-channel.mts` 里固定）。
-- 验证器现在 **8/8 PASS**：新增「快路径已接线」「钩子已并行化」两项断言。
+- 验证器现在 **10/10 PASS**（2026-12-17 复核）：当时新增「快路径已接线」「钩子已并行化」两项断言，后续又补到 10 项。
 
 **已排除的死路**：`NODE_COMPILE_CACHE` 能生效（`getCompileCacheDir()` 返回目录、缓存长到 456K）但对启动无收益——1.4s 的 ESM 编译被 `node-addon-native-custom-loader` 直读源码绕过。MCP 冷启也不是瓶颈（fastctx 28ms、codebase-memory-mcp 294ms）。
 
