@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 原先由五个独立启动期钩子修改同一个插件的五处面；现在只有一个入口，按六项独立子补丁
+// 原先由五个独立启动期钩子修改同一个插件的五处面；现在只有一个入口，按七项独立子补丁
 // 判定、备份、写入与回读。一个子补丁失败不会阻止其余子补丁尝试；存在 NEED/FAIL 时退出 1。
 // 合并的是启动生命周期与插件归属，不是把这些修复揉成一次不可分割的写入。
 //
@@ -9,10 +9,11 @@
 //   4) catalog-always-loaded dsh-ops/lib/publication/ptc.js: catalog 模式也兑现 alwaysLoaded
 //   5) user-index-cbm      ops-tools.user.json: 保住 16 个 codebase-memory 目录项
 //   6) compaction-command  dsh-ops/lib/presets/ops-ptc/register.js: 恢复宿主 compaction 组注册与官方手动 /compact
+//   7) ops-ptc-tool-web   dsh-ops/lib/presets/ops-ptc/register.js: 把原生 tool-web 行留在 ops-ptc，恢复 web_search/web_fetch 路由
 //
 // 用法：node patch-dsh-ops.mts [--check] [--profile <name>] [--only <subpatch>]
 //   --check      只报告：任一子补丁需要修改则退出 1（子补丁的 FAIL 也退出 1）
-//   --only <id>  只运行一个子补丁；id 见上方六个名字（测试/排障用）
+//   --only <id>  只运行一个子补丁；id 见上方七个名字（测试/排障用）
 //   环境：DSH_PROFILE / DSH_PROFILE_DIR / DSH_HOME / DSH_BACKUP_DIR 及原先各子补丁的
 //         目标覆盖与逃生开关（见各段注释）；DSH_PROFILE 默认 web。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -834,6 +835,88 @@ function patchCompactionCommand() {
 }
 
 // ============================================================================
+// 7) ops-ptc-tool-web — dsh-ops/lib/presets/ops-ptc/register.js: 保留原生 tool-web（web_search/web_fetch）
+// 根因：dsh-ops@0.5.8 activate() 只保留 COMPACT_PLUGIN_KEEP 内的预设行；片段虽含 tool-web，
+// 名单却没有它，插件在注册预设前被丢弃，所以仅把两名字加入 surface-lock 白名单不会出现工具。
+// 做法：在导出的名单声明后追加带 includes 防重的 push，只补 tool-web，不改 YAML、版本或其它行。
+// 幂等：标记与完整块各唯一 -> SKIP 0；--check 缺失 -> NEED 1 不写盘；形状异常 -> FAIL 不动文件。
+// 写纪律同第 6 项：独立备份、同目录 wx 临时文件、原子 rename、回读校验，失败恢复。
+// 逃生：DSH_OPS_REGISTER 覆盖测试目标；DSH_BACKUP_DIR 隔离备份；回滚恢复独立备份并重启 DSH。
+// ============================================================================
+const TW_LABEL = 'ops-tool-web'
+const TW_MARK = '// [ops-ptc-tool-web]'
+const TW_BACKUP_PREFIX = 'dsh-ops-0.5.8-register.js.bak-'
+const TW_BACKUP_SUFFIX = '-pre-ops-tool-web'
+const TW_BLOCK = [
+  '// [ops-ptc-tool-web] Local launcher adaptation: keep the native dsh-tool-web row',
+  '// in ops-ptc so web_search/web_fetch reach the model; its providers stay host-owned.',
+  "if (!COMPACT_PLUGIN_KEEP.includes('tool-web')) COMPACT_PLUGIN_KEEP.push('tool-web');",
+].join('\n')
+const TW_ANCHOR_RE = /^export const COMPACT_PLUGIN_KEEP = \[[^\r\n]*\];$/gm
+
+function patchOpsPtcToolWeb() {
+  const target = process.env.DSH_OPS_REGISTER || join(PROFILE_DIR, 'node_modules', 'dsh-ops', 'lib', 'presets', 'ops-ptc', 'register.js')
+  if (!existsSync(target)) {
+    console.log('SKIP  [ops-tool-web] target missing: ' + target)
+    return 0
+  }
+  const text = readFileSync(target, 'utf8')
+  const markers = text.split(TW_MARK).length - 1
+  const blocks = text.split(TW_BLOCK).length - 1
+  if (markers === 1 && blocks === 1) {
+    console.log('SKIP  [ops-tool-web] canonical native tool-web retention verified: web_search/web_fetch row stays in ops-ptc')
+    return 0
+  }
+  if (markers !== 0 || blocks !== 0) {
+    fail(TW_LABEL, 'unexpected register.js shape (markers=' + markers + ', canonical=' + blocks + '); refusing partial or unrecognized patch, file untouched: ' + target)
+  }
+  const anchors = [...text.matchAll(TW_ANCHOR_RE)]
+  if (anchors.length !== 1) {
+    fail(TW_LABEL, 'expected exactly one COMPACT_PLUGIN_KEEP declaration, found ' + anchors.length + '; file untouched: ' + target)
+  }
+  const listed = [...anchors[0][0].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+  if (listed.includes('tool-web')) {
+    console.log('SKIP  [ops-tool-web] upstream COMPACT_PLUGIN_KEEP already includes tool-web; no local patch needed')
+    return 0
+  }
+  if (CHECK) {
+    console.log('NEED  [ops-tool-web] retain the native tool-web plugin row in ops-ptc for web_search/web_fetch in ' + target)
+    return 1
+  }
+  const at = anchors[0].index + anchors[0][0].length
+  const updated = text.slice(0, at) + '\n' + TW_BLOCK + text.slice(at)
+  if (updated === text || updated.split(TW_BLOCK).length - 1 !== 1) fail(TW_LABEL, 'unexpected update result; file untouched')
+  makeBackupDir()
+  const backup = join(BACKUP_DIR, TW_BACKUP_PREFIX + backupStamp() + TW_BACKUP_SUFFIX)
+  if (existsSync(backup)) fail(TW_LABEL, 'backup already exists; refusing to overwrite: ' + backup)
+  copyFileSync(target, backup)
+  try {
+    if (readFileSync(backup, 'utf8') !== text) throw new Error('bytes differ')
+  } catch (error) {
+    fail(TW_LABEL, 'backup verification failed, target untouched: ' + backup + ': ' + errorText(error))
+  }
+  const tmp = target + '.tmp-ops-tool-web-' + process.pid
+  try {
+    writeFileSync(tmp, updated, { encoding: 'utf8', flag: 'wx' })
+    renameSync(tmp, target)
+  } catch (error) {
+    try { if (existsSync(tmp)) rmSync(tmp, { force: true }) } catch {}
+    fail(TW_LABEL, 'atomic replace failed: ' + errorText(error))
+  }
+  let back
+  try { back = readFileSync(target, 'utf8') } catch (error) {
+    try { copyFileSync(backup, target) } catch (restoreError) { fail(TW_LABEL, 'read-back failed and restore failed: ' + errorText(error) + '; ' + errorText(restoreError)) }
+    fail(TW_LABEL, 'read-back failed; restored ' + backup + ': ' + errorText(error))
+  }
+  if (back !== updated) {
+    try { copyFileSync(backup, target) } catch (error) { fail(TW_LABEL, 'read-back mismatch and restore failed: ' + errorText(error) + '; backup: ' + backup) }
+    fail(TW_LABEL, 'read-back mismatch; restored ' + backup)
+  }
+  console.log('PATCH [ops-tool-web] retained native tool-web in COMPACT_PLUGIN_KEEP for ops-ptc (web_search/web_fetch); backup: ' + backup)
+  return 0
+}
+
+// ============================================================================
 // 插件入口：子补丁顺序执行、互不短路；子补丁内部失败回滚，不影响后续子补丁。
 // ============================================================================
 const STEPS = [
@@ -843,6 +926,7 @@ const STEPS = [
   { id: 'catalog-always-loaded', run: patchCatalogAlwaysLoaded },
   { id: 'user-index-cbm', run: patchUserIndexCbm },
   { id: 'compaction-command', run: patchCompactionCommand },
+  { id: 'ops-ptc-tool-web', run: patchOpsPtcToolWeb },
 ]
 if (ONLY !== undefined && !STEPS.some((step) => step.id === ONLY)) {
   console.error('FAIL  [dsh-ops] unknown --only ' + ONLY + ' (expected ' + STEPS.map((step) => step.id).join(', ') + ')')
