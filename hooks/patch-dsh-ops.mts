@@ -5,7 +5,7 @@
 //
 //   1) always-loaded       profile/cordis.patch.yml: dsh-ops.ops-ptc.alwaysLoaded 七个常用 PTC API
 //   2) ptc-preset          dsh-ops/presets/ops-ptc.patch.yml: bash 组、压缩交棒、Ralph/workflow-ptc
-//   3) resident            dsh-ops/lib/ptc/surface-lock.js: fastctx 5 + bili 活跃 7，剪掉 3 个停用名
+//   3) resident            dsh-ops/lib/ptc/surface-lock.js: fastctx 5 + bili 活跃 7 + LSP 只读 5，剪掉 3 个停用名
 //   4) catalog-always-loaded dsh-ops/lib/publication/ptc.js: catalog 模式也兑现 alwaysLoaded
 //   5) user-index-cbm      ops-tools.user.json: 保住 16 个 codebase-memory 目录项
 //   6) compaction-command  dsh-ops/lib/presets/ops-ptc/register.js: 恢复宿主 compaction 组注册与官方手动 /compact
@@ -517,14 +517,19 @@ async function patchPtcPreset() {
 // ============================================================================
 // 3) resident — dsh-ops/lib/ptc/surface-lock.js 的 LOCK_ALWAYS_VISIBLE
 // fastctx 5（run/run_background/job_output/job_kill/job_list）+ bili 活跃 7
-// （compress/decompress/search_context/acp_status/acp_cache/absorb/acp_read_original_image）。
+// （compress/decompress/search_context/acp_status/acp_cache/absorb/acp_read_original_image）
+// + dsh-lsp-actions 只读 5（诊断/符号/签名提示/内联提示/补全）。catalog 模式的 surface lock
+// 会隐藏 profile 里其它插件注册的 host 工具；这五个是 dsh-lsp-actions 默认挂载
+// （enableWriteTools:false）注册的全部工具，列入 LOCK_ALWAYS_VISIBLE 才能在 ops-ptc
+// 新会话开箱可见。写面的 lsp_format/lsp_rename/lsp_code_action 不在名单内，不随之暴露。
 // blockOps 未开启时的 acp_retire/acp_restore/acp_rewrite 必须剪掉；保留其他自定义/外来名。
 // DSH_OPS_SURFACE_LOCK 覆盖目标。
 // ============================================================================
 const RES_LABEL = 'ops-resident'
 const FASTCTX_NAMES = ['mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']
 const BILI_NAMES = ['compress', 'decompress', 'search_context', 'acp_status', 'acp_cache', 'absorb', 'acp_read_original_image']
-const RESIDENT_NAMES = [...FASTCTX_NAMES, ...BILI_NAMES]
+const LSP_READONLY_NAMES = ['lsp_diagnostics', 'lsp_symbols', 'lsp_signature', 'lsp_inlay_hints', 'lsp_completion']
+const RESIDENT_NAMES = [...FASTCTX_NAMES, ...BILI_NAMES, ...LSP_READONLY_NAMES]
 const RETIRED_NAMES = ['acp_retire', 'acp_restore', 'acp_rewrite']
 const LOCK_RE = /(export const LOCK_ALWAYS_VISIBLE = \[)([^\]]*)(\])/
 
@@ -542,7 +547,7 @@ function patchResident() {
   const missing = RESIDENT_NAMES.filter((name) => !present.has(name))
   const stale = [...new Set(found.filter((name) => RETIRED_NAMES.includes(name)))]
   if (missing.length === 0 && stale.length === 0) {
-    console.log('SKIP  [ops-resident] LOCK_ALWAYS_VISIBLE already matches fastctx + active billion-context names')
+    console.log('SKIP  [ops-resident] LOCK_ALWAYS_VISIBLE already matches fastctx + active billion-context + read-only LSP names')
     return 0
   }
   const changes = [missing.length ? 'add ' + missing.join(', ') : '', stale.length ? 'remove ' + stale.join(', ') : ''].filter(Boolean).join('; ')

@@ -18,7 +18,10 @@ const BASE = ['subagent', 'subagent_fork', 'subagent-control']
 const FASTCTX = ['mcp__fastctx__run', 'mcp__fastctx__run_background', 'mcp__fastctx__job_output', 'mcp__fastctx__job_kill', 'mcp__fastctx__job_list']
 // 当前 bili 0.1.219 在本机配置下实际注册的工具：ACP 基础 5 + absorb(compress.absorb.enabled=true) + acp_read_original_image(默认 imageRescale)
 const BILI = ['compress', 'decompress', 'search_context', 'acp_status', 'acp_cache', 'absorb', 'acp_read_original_image']
-const DESIRED = [...FASTCTX, ...BILI]
+// dsh-lsp-actions 默认（enableWriteTools:false）只注册只读五工具；三个写工具绝不能被此补丁常驻
+const LSP_READONLY = ['lsp_diagnostics', 'lsp_symbols', 'lsp_signature', 'lsp_inlay_hints', 'lsp_completion']
+const LSP_WRITE = ['lsp_format', 'lsp_rename', 'lsp_code_action']
+const DESIRED = [...FASTCTX, ...BILI, ...LSP_READONLY]
 const RETIRED = ['acp_retire', 'acp_restore', 'acp_rewrite']
 const OLD_BILI = ['compress', 'decompress', 'search_context', 'acp_status', 'absorb', ...RETIRED]
 const RE = /(export const LOCK_ALWAYS_VISIBLE = \[)([^\]]*)(\])/
@@ -47,15 +50,15 @@ function backupCount() { return existsSync(BACKUPS) ? readdirSync(BACKUPS).filte
 const pristine = "export const LOCK_ALWAYS_VISIBLE = ['subagent', 'subagent_fork', 'subagent-control'];\nexport const OTHER = 1;\n"
 const render = (names) => 'export const LOCK_ALWAYS_VISIBLE = [' + names.map(n => "'" + n + "'").join(', ') + '];\nexport const OTHER = 1;\n'
 
-// R1 pristine --check -> NEED，且必须点名当前缺失的 bili 工具
+// R1 pristine --check -> NEED，且必须点名当前缺失的 bili 与只读 LSP 工具
 const f1 = write('pristine-check.js', pristine)
 const r1 = run(f1, ['--check'])
-check('R1 pristine --check NEED names missing active tools', r1.code === 1 && r1.out.includes('NEED') && r1.out.includes('acp_cache') && r1.out.includes('acp_read_original_image') && readFileSync(f1, 'utf8') === pristine, r1.out.trim())
+check('R1 pristine --check NEED names missing active tools', r1.code === 1 && r1.out.includes('NEED') && r1.out.includes('acp_cache') && r1.out.includes('acp_read_original_image') && LSP_READONLY.every(n => r1.out.includes(n)) && readFileSync(f1, 'utf8') === pristine, r1.out.trim())
 
-// R2 pristine apply -> 12 个名字按序追加，不含停用工具
+// R2 pristine apply -> 20 个名字按序追加，不含停用工具与 LSP 写工具
 const r2 = run(f1, [])
 const r2names = namesOf(readFileSync(f1, 'utf8'))
-check('R2 pristine apply adds exactly fastctx5 + bili7', r2.code === 0 && r2.out.includes('PATCH') && same(r2names, [...BASE, ...DESIRED]), r2.out.trim() + ' names=' + JSON.stringify(r2names))
+check('R2 pristine apply adds exactly fastctx5 + bili7 + read-only LSP5', r2.code === 0 && r2.out.includes('PATCH') && same(r2names, [...BASE, ...DESIRED]) && LSP_WRITE.every(n => !r2names.includes(n)), r2.out.trim() + ' names=' + JSON.stringify(r2names))
 check('R2b backup created', backupCount() >= 1, 'backups=' + backupCount())
 
 // R3 幂等：再跑 -> SKIP 0 且字节不变
@@ -65,18 +68,18 @@ check('R3 re-run SKIP + bytes unchanged', r3.code === 0 && r3.out.includes('SKIP
 const r3c = run(f1, ['--check'])
 check('R3b re-run --check SKIP 0', r3c.code === 0 && r3c.out.includes('SKIP'), r3c.out.trim())
 
-// R4 旧版钩子留下的形态：含三个已停用 blockOps 名，缺 acp_cache/acp_read_original_image -> --check NEED
+// R4 旧版钩子留下的形态：含三个已停用 blockOps 名，缺 acp_cache/acp_read_original_image 和只读 LSP 五工具 -> --check NEED
 const staleText = render([...BASE, ...FASTCTX, ...OLD_BILI])
 const f4 = write('stale.js', staleText)
 const r4 = run(f4, ['--check'])
-check('R4 stale --check NEED mentions add and remove', r4.code === 1 && r4.out.includes('NEED') && r4.out.includes('acp_cache') && r4.out.includes('acp_read_original_image') && r4.out.includes('acp_retire') && readFileSync(f4, 'utf8') === staleText, r4.out.trim())
+check('R4 stale --check NEED mentions add and remove', r4.code === 1 && r4.out.includes('NEED') && r4.out.includes('acp_cache') && r4.out.includes('acp_read_original_image') && LSP_READONLY.every(n => r4.out.includes(n)) && r4.out.includes('acp_retire') && readFileSync(f4, 'utf8') === staleText, r4.out.trim())
 
-// R5 apply 旧形态 -> 恰好收敛为目标名单：补 2 个、删 3 个，顺序稳定
+// R5 apply 旧形态 -> 恰好收敛为目标名单：补 2 个 bili + 只读 LSP 五个、删 3 个，顺序稳定
 const r5 = run(f4, [])
 const r5names = namesOf(readFileSync(f4, 'utf8'))
 // 保留存量名字原位置（absorb 留在 acp_status 之后），只追加缺失项；不重排既有名单放宽为集合相等：
-const R5_EXPECTED = [...BASE, ...FASTCTX, ...OLD_BILI.filter(n => !RETIRED.includes(n)), ...BILI.filter(n => !OLD_BILI.includes(n))];
-check('R5 stale apply converges to base+fastctx+active bili (existing order kept)', r5.code === 0 && r5.out.includes('PATCH') && same(r5names, R5_EXPECTED), r5.out.trim() + ' names=' + JSON.stringify(r5names))
+const R5_EXPECTED = [...BASE, ...FASTCTX, ...OLD_BILI.filter(n => !RETIRED.includes(n)), ...BILI.filter(n => !OLD_BILI.includes(n)), ...LSP_READONLY];
+check('R5 stale apply converges to base+fastctx+active bili+read-only LSP (existing order kept)', r5.code === 0 && r5.out.includes('PATCH') && same(r5names, R5_EXPECTED) && LSP_WRITE.every(n => !r5names.includes(n)), r5.out.trim() + ' names=' + JSON.stringify(r5names))
 const r5again = run(f4, [])
 check('R5b converged re-run SKIP', r5again.code === 0 && r5again.out.includes('SKIP'), r5again.out.trim())
 
@@ -108,6 +111,26 @@ check('R9 missing anchor FAIL 1 + unchanged', r9.code === 1 && r9.out.includes('
 // R10 目标缺失 -> SKIP 0（守卫）
 const r10 = run(join(W, 'definitely-missing.js'), [])
 check('R10 missing target SKIP 0', r10.code === 0 && r10.out.includes('SKIP'), r10.out.trim())
+
+// R11 旧形态（只有 fastctx + bili、没有 LSP）：--check 点名只读五工具；apply 只补这五个；写工具绝不加入；再跑 SKIP
+const legacyList = [...BASE, ...FASTCTX, ...BILI]
+const legacyText = render(legacyList)
+const f11 = write('legacy-no-lsp.js', legacyText)
+const r11c = run(f11, ['--check'])
+check('R11 legacy --check NEED names all read-only LSP tools', r11c.code === 1 && r11c.out.includes('NEED') && LSP_READONLY.every(n => r11c.out.includes(n)) && LSP_WRITE.every(n => !r11c.out.includes(n)) && readFileSync(f11, 'utf8') === legacyText, r11c.out.trim())
+const r11 = run(f11, [])
+const r11names = namesOf(readFileSync(f11, 'utf8'))
+check('R11b legacy apply appends only read-only LSP5, never write tools', r11.code === 0 && r11.out.includes('PATCH') && same(r11names, [...legacyList, ...LSP_READONLY]) && LSP_WRITE.every(n => !r11names.includes(n)), r11.out.trim() + ' names=' + JSON.stringify(r11names))
+const r11after = readFileSync(f11, 'utf8')
+const r11again = run(f11, [])
+check('R11c legacy re-run SKIP + bytes unchanged', r11again.code === 0 && r11again.out.includes('SKIP') && readFileSync(f11, 'utf8') === r11after, r11again.out.trim())
+
+// R12 已有一部分只读 LSP：只补缺的三个，保留已有顺序，不重复追加、不夹带写工具
+const partialList = [...BASE, ...FASTCTX, ...BILI, 'lsp_completion', 'lsp_diagnostics']
+const f12 = write('partial-lsp.js', render(partialList))
+const r12 = run(f12, [])
+const r12names = namesOf(readFileSync(f12, 'utf8'))
+check('R12 partial LSP -> fills only the 3 missing names, keeps existing order', r12.code === 0 && r12.out.includes('PATCH') && same(r12names, [...partialList, 'lsp_symbols', 'lsp_signature', 'lsp_inlay_hints']) && LSP_WRITE.every(n => !r12names.includes(n)), r12.out.trim() + ' names=' + JSON.stringify(r12names))
 
 console.log('---- ' + pass + ' pass / ' + fail + ' fail')
 process.exit(fail === 0 ? 0 : 1)
